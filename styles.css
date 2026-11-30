@@ -2454,6 +2454,10 @@ textarea {
   flex-wrap: wrap;
 }
 
+.app-modal-actions .button[hidden] {
+  display: none;
+}
+
 .quote-grid {
   margin-bottom: 18px;
   grid-template-areas: "client company" "urgency urgency";

@@ -1583,6 +1583,7 @@ function createDefaultState() {
     },
     clients: [],
     quoteHistory: [],
+    editingQuoteId: "",
     serviceOrders: [],
     paymentTerms: "",
     productionDeadline: "",
@@ -1647,6 +1648,37 @@ function getQuoteHistorySnapshot(item) {
     return item.state;
   }
   return null;
+}
+
+function saveQuoteHistoryRecord(state, record, { mode = "new", quoteId = "", now = new Date() } = {}) {
+  const savedAt = now.toISOString();
+  if (mode === "replace") {
+    const index = state.quoteHistory.findIndex((item) => item.id === quoteId);
+    if (index < 0 || state.serviceOrders.some((order) => order.quoteId === quoteId)) return null;
+    const previous = state.quoteHistory[index];
+    const updated = {
+      ...previous,
+      ...record,
+      id: previous.id,
+      createdAt: previous.createdAt,
+      status: previous.status,
+      approvedAt: previous.approvedAt,
+      updatedAt: savedAt,
+    };
+    state.quoteHistory[index] = updated;
+    state.editingQuoteId = updated.id;
+    return updated;
+  }
+  const created = {
+    ...record,
+    id: `quote-${now.getTime()}`,
+    status: "Pendente",
+    approvedAt: "",
+    createdAt: savedAt,
+  };
+  state.quoteHistory.unshift(created);
+  state.editingQuoteId = created.id;
+  return created;
 }
 
 function normalizeQuoteStatus(value) {
@@ -1920,6 +1952,7 @@ function createQuoteRecordMarkup(quote, clients, { compact = false, serviceOrder
       <div class="quote-record-body">
         <div class="quote-record-heading"><h3>${escapeHtml(quote.title || "Orçamento salvo")}</h3><span class="quote-status-badge" data-status="${status}">${status}</span></div>
         <p class="list-meta">${escapeHtml(client?.name || quote.clientName || "Cliente não informado")} · ${escapeHtml(formatDateTime(quote.createdAt) || "data indisponível")}</p>
+        ${quote.updatedAt ? `<p class="list-meta">Atualizado em ${escapeHtml(formatDateTime(quote.updatedAt))}</p>` : ""}
         <strong class="quote-record-total">${formatCurrency(quote.total)}</strong>
         ${serviceOrder ? `<p class="list-meta">O.S. vinculada: <strong>${escapeHtml(serviceOrder.number)}</strong></p>` : ""}
         ${items.length ? `<details class="quote-record-details"${compact ? "" : " open"}><summary>${items.length} ${items.length === 1 ? "item" : "itens"} do orçamento</summary><ul>${items.map((entry) => `<li><strong>${escapeHtml(entry.description)}</strong>${entry.detail ? `<small>${escapeHtml(entry.detail)}</small>` : ""}${entry.extraDetail ? `<small>${escapeHtml(entry.extraDetail)}</small>` : ""}</li>`).join("")}</ul></details>` : quote.summary ? `<p class="list-notes">${escapeHtml(quote.summary)}</p>` : ""}
@@ -2516,6 +2549,7 @@ function mergeState(candidate) {
   }
 
   const state = deepClone(defaults);
+  state.editingQuoteId = typeof candidate.editingQuoteId === "string" ? candidate.editingQuoteId : "";
   state.calcMode = OPTIONS.calcModes.includes(candidate.calcMode) ? candidate.calcMode : state.calcMode;
   state.m2CalcMode = OPTIONS.m2CalcModes.includes(candidate.m2CalcMode) ? candidate.m2CalcMode : state.m2CalcMode;
   state.linearMeterCalcMode = candidate.linearMeterCalcMode === "Juntar mesma base" ? "Juntar mesma base" : "Independente";
@@ -2560,6 +2594,7 @@ function mergeState(candidate) {
             total: toMoneyNumber(entry.total),
           })) : [],
           createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+          updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : "",
           snapshot: getQuoteHistorySnapshot(item) ? deepClone(getQuoteHistorySnapshot(item)) : null,
         }))
     : state.quoteHistory;
@@ -8323,6 +8358,7 @@ async function initApp() {
   const confirmModalMessage = document.getElementById("confirm-modal-message");
   const confirmModalConfirm = document.getElementById("confirm-modal-confirm");
   const confirmModalCancel = document.getElementById("confirm-modal-cancel");
+  const confirmModalAlternative = document.getElementById("confirm-modal-alternative");
   const clientRecordName = document.getElementById("client-record-name");
   const clientRecordContact = document.getElementById("client-record-contact");
   const clientRecordCnpj = document.getElementById("client-record-cnpj");
@@ -9087,6 +9123,7 @@ async function initApp() {
       title = "Confirmar ação",
       message = "Deseja realmente continuar?",
       confirmLabel = "Confirmar",
+      alternativeLabel = "",
       danger = true,
     } = options;
 
@@ -9100,6 +9137,10 @@ async function initApp() {
     confirmModalConfirm.textContent = confirmLabel;
     confirmModalConfirm.classList.toggle("button-danger", danger);
     confirmModalConfirm.classList.toggle("button-primary", !danger);
+    if (confirmModalAlternative) {
+      confirmModalAlternative.hidden = !alternativeLabel;
+      confirmModalAlternative.textContent = alternativeLabel;
+    }
     confirmModal.hidden = false;
     document.body.style.overflow = "hidden";
 
@@ -9115,6 +9156,7 @@ async function initApp() {
         document.body.style.overflow = "";
         confirmModalConfirm.removeEventListener("click", onConfirm);
         confirmModalCancel.removeEventListener("click", onCancel);
+        confirmModalAlternative?.removeEventListener("click", onAlternative);
         confirmModal.removeEventListener("click", onBackdrop);
         document.removeEventListener("keydown", onKeydown);
         resolve(result);
@@ -9122,6 +9164,7 @@ async function initApp() {
 
       const onConfirm = () => finish(true);
       const onCancel = () => finish(false);
+      const onAlternative = () => finish("alternative");
       const onBackdrop = (event) => {
         if (event.target instanceof HTMLElement && event.target.hasAttribute("data-modal-close")) {
           finish(false);
@@ -9135,6 +9178,7 @@ async function initApp() {
 
       confirmModalConfirm.addEventListener("click", onConfirm);
       confirmModalCancel.addEventListener("click", onCancel);
+      confirmModalAlternative?.addEventListener("click", onAlternative);
       confirmModal.addEventListener("click", onBackdrop);
       document.addEventListener("keydown", onKeydown);
       confirmModalConfirm.focus();
@@ -9832,6 +9876,7 @@ async function initApp() {
 
   function resetAllBudgetItems() {
     resetBudgetRowsToDefaults(state);
+    state.editingQuoteId = "";
     selectedRowIds.clear();
     state.quoteUrgency.selectedItemKeys = [];
     persistLocalOnly();
@@ -12425,7 +12470,9 @@ async function initApp() {
     setClientsFeedback("Dados do orçamento atual carregados no formulário. Agora é só salvar o contato.", "success");
   });
 
-  function saveCurrentQuote() {
+  let quoteSavePromptOpen = false;
+  async function saveCurrentQuote() {
+    if (quoteSavePromptOpen) return;
     const workbook = calculateWorkbook(state, config);
     const colorWorkbook = calculateColorPrintWorkbook(state, config);
     const credentialWorkbook = calculateCredentialWorkbook(state, config);
@@ -12445,6 +12492,32 @@ async function initApp() {
       setStatusMessage(quoteSaveFeedback, "Adicione ao menos um item antes de salvar o orçamento.", "warning");
       return;
     }
+    const original = state.quoteHistory.find((item) => item.id === state.editingQuoteId);
+    let saveMode = "new";
+    if (original) {
+      const hasServiceOrder = state.serviceOrders.some((order) => order.quoteId === original.id);
+      quoteSavePromptOpen = true;
+      try {
+        const choice = await confirmAppAction({
+          kicker: "Salvar orçamento",
+          title: hasServiceOrder ? "Orçamento com O.S. vinculada" : "Como deseja salvar?",
+          message: hasServiceOrder
+            ? "Este orçamento já gerou uma O.S. e não pode ser substituído. Deseja salvar as alterações como um novo orçamento?"
+            : `Deseja substituir o orçamento salvo de "${original.title || original.clientName || "cliente não informado"}" ou criar um novo registro?`,
+          confirmLabel: hasServiceOrder ? "Salvar novo" : "Substituir antigo",
+          alternativeLabel: hasServiceOrder ? "" : "Salvar novo",
+          danger: false,
+        });
+        if (!choice) return;
+        saveMode = choice === true && !hasServiceOrder ? "replace" : "new";
+      } finally {
+        quoteSavePromptOpen = false;
+      }
+    }
+    if (saveMode === "replace" && (!state.quoteHistory.some((item) => item.id === original.id) || state.serviceOrders.some((order) => order.quoteId === original.id))) {
+      setMainFeedback("Este orçamento mudou no histórico ou já possui O.S. vinculada. Abra-o novamente antes de salvar.", "warning");
+      return;
+    }
     const clientName = state.client.name.trim();
     if (clientName) {
       let client = state.clients.find((item) => item.id === state.client.id) || findUniqueClientMatch(state.clients, state.client);
@@ -12460,27 +12533,28 @@ async function initApp() {
     const subtotal = workbook.totals.totalGeneral + colorWorkbook.totals.totalGeneral + credentialWorkbook.totals.totalGeneral + readyWorkbook.totals.totalGeneral + freeQuoteWorkbook.totals.totalGeneral + businessCardWorkbook.totals.totalGeneral + flyerWorkbook.totals.totalGeneral + blockSulfiteWorkbook.totals.totalGeneral + blockAutocopiativoWorkbook.totals.totalGeneral + linearMeterWorkbook.totals.totalGeneral + m2Workbook.totals.totalGeneral + resinWorkbook.totals.totalGeneral;
     const quoteDiscount = calculateDiscount(subtotal, state.quoteDiscountType, state.quoteDiscountValue);
 
-    state.quoteHistory.unshift({
-      id: `quote-${Date.now()}`,
+    const savedQuote = saveQuoteHistoryRecord(state, {
       title,
       clientName,
       clientId: state.client.id,
       total: quoteDiscount.total,
-      status: "Pendente",
-      approvedAt: "",
       items: entries.map(({ description, detail, extraDetail, total }) => ({ description, detail, extraDetail: extraDetail || "", total })),
       summary,
-      createdAt: new Date().toISOString(),
       snapshot: createQuoteHistorySnapshot(state),
-    });
+    }, { mode: saveMode, quoteId: original?.id || "" });
+    if (!savedQuote) {
+      setMainFeedback("Não foi possível substituir o orçamento. Abra-o novamente e tente outra vez.", "warning");
+      return;
+    }
 
     persist();
     renderClientFields();
     renderClientsTab();
     renderHistoryTab();
     renderQuoteClientHistory();
-    setMainFeedback("Orçamento salvo no histórico compartilhado.", "success");
-    setStatusMessage(quoteSaveFeedback, "Orçamento salvo no histórico compartilhado.", "success");
+    const saveMessage = saveMode === "replace" ? "Orçamento antigo atualizado no histórico compartilhado." : "Novo orçamento salvo no histórico compartilhado.";
+    setMainFeedback(saveMessage, "success");
+    setStatusMessage(quoteSaveFeedback, saveMessage, "success");
   }
 
   document.getElementById("save-history-button").addEventListener("click", saveCurrentQuote);
@@ -12599,15 +12673,17 @@ async function initApp() {
         setMainFeedback("Este item do histórico tem apenas o resumo salvo e não pode ser reaberto por completo.", "warning");
         return;
       }
+      state.editingQuoteId = item.id;
       persistLocalOnly();
       renderAll();
       selectTab("orcamento");
-      setMainFeedback("Orçamento completo carregado a partir do histórico.", "success");
+      setMainFeedback("Orçamento salvo carregado. Ao salvar, escolha entre substituir o antigo ou criar um novo.", "success");
     } else if (button.dataset.historyAction === "load-client") {
       const client = getQuoteClient(item, state.clients);
       state.client = client
         ? { id: client.id, name: client.name, contact: client.contact, cnpj: client.cnpj }
         : { id: "", name: item.clientName || "", contact: "", cnpj: "" };
+      state.editingQuoteId = "";
       persistLocalOnly();
       renderAll();
       setMainFeedback("Cliente do histórico carregado no orçamento atual.", "success");
@@ -12630,6 +12706,7 @@ async function initApp() {
         return;
       }
       state.quoteHistory = state.quoteHistory.filter((entry) => entry.id !== item.id);
+      if (state.editingQuoteId === item.id) state.editingQuoteId = "";
       persist();
       renderClientsTab();
       renderHistoryTab();
@@ -12950,6 +13027,7 @@ async function initApp() {
         setStatusMessage(serviceOrdersFeedback, "Este orçamento antigo não possui dados completos para reabertura.", "warning");
         return;
       }
+      state.editingQuoteId = quote.id;
       persistLocalOnly();
       renderAll();
       selectTab("orcamento");
