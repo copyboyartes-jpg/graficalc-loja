@@ -1650,11 +1650,36 @@ function getQuoteHistorySnapshot(item) {
   return null;
 }
 
+function updateLinkedServiceOrderFromQuote(order, quote, clients, date) {
+  const client = getQuoteClient(quote, clients);
+  const snapshot = getQuoteHistorySnapshot(quote) || {};
+  const snapshotClient = snapshot.client || {};
+  Object.assign(order, {
+    quoteTitle: quote.title || "Orçamento aprovado",
+    clientId: quote.clientId || client?.id || "",
+    clientName: quote.clientName || snapshotClient.name || client?.name || "",
+    clientContact: String(snapshotClient.contact ?? client?.contact ?? ""),
+    clientCnpj: String(snapshotClient.cnpj ?? client?.cnpj ?? ""),
+    items: getQuoteHistoryItems(quote).map((item) => ({
+      description: String(item.description || ""),
+      detail: String(item.detail || ""),
+      extraDetail: String(item.extraDetail || ""),
+      total: toMoneyNumber(item.total),
+    })),
+    total: toMoneyNumber(quote.total),
+    productionDeadline: String(snapshot.productionDeadline || ""),
+    notes: String(snapshot.quoteNotes || ""),
+    updatedAt: date.toISOString(),
+  });
+}
+
 function saveQuoteHistoryRecord(state, record, { mode = "new", quoteId = "", now = new Date() } = {}) {
   const savedAt = now.toISOString();
   if (mode === "replace") {
     const index = state.quoteHistory.findIndex((item) => item.id === quoteId);
-    if (index < 0 || state.serviceOrders.some((order) => order.quoteId === quoteId)) return null;
+    if (index < 0) return null;
+    const linkedOrder = state.serviceOrders.find((order) => order.quoteId === quoteId);
+    if (linkedOrder && (!String(record.clientName || "").trim() || toMoneyNumber(record.total) < toMoneyNumber(linkedOrder.paidAmount))) return null;
     const previous = state.quoteHistory[index];
     const updated = {
       ...previous,
@@ -1666,6 +1691,7 @@ function saveQuoteHistoryRecord(state, record, { mode = "new", quoteId = "", now
       updatedAt: savedAt,
     };
     state.quoteHistory[index] = updated;
+    if (linkedOrder) updateLinkedServiceOrderFromQuote(linkedOrder, updated, state.clients, now);
     state.editingQuoteId = updated.id;
     return updated;
   }
@@ -12492,6 +12518,8 @@ async function initApp() {
       setStatusMessage(quoteSaveFeedback, "Adicione ao menos um item antes de salvar o orçamento.", "warning");
       return;
     }
+    const subtotal = workbook.totals.totalGeneral + colorWorkbook.totals.totalGeneral + credentialWorkbook.totals.totalGeneral + readyWorkbook.totals.totalGeneral + freeQuoteWorkbook.totals.totalGeneral + businessCardWorkbook.totals.totalGeneral + flyerWorkbook.totals.totalGeneral + blockSulfiteWorkbook.totals.totalGeneral + blockAutocopiativoWorkbook.totals.totalGeneral + linearMeterWorkbook.totals.totalGeneral + m2Workbook.totals.totalGeneral + resinWorkbook.totals.totalGeneral;
+    const quoteDiscount = calculateDiscount(subtotal, state.quoteDiscountType, state.quoteDiscountValue);
     const original = state.quoteHistory.find((item) => item.id === state.editingQuoteId);
     let saveMode = "new";
     if (original) {
@@ -12500,22 +12528,31 @@ async function initApp() {
       try {
         const choice = await confirmAppAction({
           kicker: "Salvar orçamento",
-          title: hasServiceOrder ? "Orçamento com O.S. vinculada" : "Como deseja salvar?",
+          title: hasServiceOrder ? "Como deseja salvar a O.S.?" : "Como deseja salvar?",
           message: hasServiceOrder
-            ? "Este orçamento já gerou uma O.S. e não pode ser substituído. Deseja salvar as alterações como um novo orçamento?"
+            ? "Substituir atualiza o orçamento e a O.S. vinculada, mantendo o número, responsável, etapa e valor já pago. Salvar novo mantém o orçamento e a O.S. atuais."
             : `Deseja substituir o orçamento salvo de "${original.title || original.clientName || "cliente não informado"}" ou criar um novo registro?`,
-          confirmLabel: hasServiceOrder ? "Salvar novo" : "Substituir antigo",
-          alternativeLabel: hasServiceOrder ? "" : "Salvar novo",
+          confirmLabel: hasServiceOrder ? "Substituir orçamento e O.S." : "Substituir antigo",
+          alternativeLabel: hasServiceOrder ? "Salvar novo e manter O.S." : "Salvar novo",
           danger: false,
         });
         if (!choice) return;
-        saveMode = choice === true && !hasServiceOrder ? "replace" : "new";
+        saveMode = choice === true ? "replace" : "new";
       } finally {
         quoteSavePromptOpen = false;
       }
     }
-    if (saveMode === "replace" && (!state.quoteHistory.some((item) => item.id === original.id) || state.serviceOrders.some((order) => order.quoteId === original.id))) {
-      setMainFeedback("Este orçamento mudou no histórico ou já possui O.S. vinculada. Abra-o novamente antes de salvar.", "warning");
+    if (saveMode === "replace" && !state.quoteHistory.some((item) => item.id === original.id)) {
+      setMainFeedback("Este orçamento não está mais no histórico. Abra-o novamente antes de salvar.", "warning");
+      return;
+    }
+    const linkedOrder = saveMode === "replace" ? state.serviceOrders.find((order) => order.quoteId === original.id) : null;
+    if (linkedOrder && !state.client.name.trim()) {
+      setMainFeedback("Informe o cliente antes de atualizar a O.S. vinculada.", "warning");
+      return;
+    }
+    if (linkedOrder && quoteDiscount.total < toMoneyNumber(linkedOrder.paidAmount)) {
+      setMainFeedback("O novo total ficou abaixo do valor já pago na O.S. Ajuste o orçamento ou escolha Salvar novo.", "warning");
       return;
     }
     const clientName = state.client.name.trim();
@@ -12530,9 +12567,6 @@ async function initApp() {
       state.client.id = "";
     }
     const summary = createQuoteText(state, workbook, colorWorkbook, credentialWorkbook, readyWorkbook, freeQuoteWorkbook, businessCardWorkbook, flyerWorkbook, blockSulfiteWorkbook, blockAutocopiativoWorkbook, linearMeterWorkbook, m2Workbook, resinWorkbook).split("\n").slice(0, 10).join(" • ");
-    const subtotal = workbook.totals.totalGeneral + colorWorkbook.totals.totalGeneral + credentialWorkbook.totals.totalGeneral + readyWorkbook.totals.totalGeneral + freeQuoteWorkbook.totals.totalGeneral + businessCardWorkbook.totals.totalGeneral + flyerWorkbook.totals.totalGeneral + blockSulfiteWorkbook.totals.totalGeneral + blockAutocopiativoWorkbook.totals.totalGeneral + linearMeterWorkbook.totals.totalGeneral + m2Workbook.totals.totalGeneral + resinWorkbook.totals.totalGeneral;
-    const quoteDiscount = calculateDiscount(subtotal, state.quoteDiscountType, state.quoteDiscountValue);
-
     const savedQuote = saveQuoteHistoryRecord(state, {
       title,
       clientName,
@@ -12551,8 +12585,11 @@ async function initApp() {
     renderClientFields();
     renderClientsTab();
     renderHistoryTab();
+    if (linkedOrder) renderServiceOrdersTab();
     renderQuoteClientHistory();
-    const saveMessage = saveMode === "replace" ? "Orçamento antigo atualizado no histórico compartilhado." : "Novo orçamento salvo no histórico compartilhado.";
+    const saveMessage = linkedOrder
+      ? `Orçamento e O.S. nº ${linkedOrder.number} atualizados no histórico compartilhado.`
+      : saveMode === "replace" ? "Orçamento antigo atualizado no histórico compartilhado." : "Novo orçamento salvo no histórico compartilhado.";
     setMainFeedback(saveMessage, "success");
     setStatusMessage(quoteSaveFeedback, saveMessage, "success");
   }

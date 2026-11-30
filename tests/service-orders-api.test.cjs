@@ -65,6 +65,31 @@ test("cliente antigo não apaga O.S. ao salvar o estado compartilhado", async ()
   });
 });
 
+test("orçamento e O.S. substituídos são salvos juntos mantendo número e responsável", async () => {
+  await withMockDatabase(async (database) => {
+    const order = { id: "os-1", quoteId: "q-1", number: "00001-2026", employeeName: "Ana", createdByMemberId: "member-1", assignedMemberId: "member-1", status: "Em produção", total: 100, paidAmount: 40, items: [{ description: "Adesivo" }] };
+    database.set("graficalc-global", { state_key: "graficalc-global", payload: { state: { quoteHistory: [{ id: "q-1", total: 100 }], serviceOrders: [order] }, config: {} }, updated_at: "2026-11-29T10:00:00.000Z" });
+    const response = await callApi("PUT", {
+      state: {
+        clients: [],
+        quoteHistory: [{ id: "q-1", total: 150, items: [{ description: "Lona" }] }],
+        serviceOrders: [{ ...order, total: 150, items: [{ description: "Lona" }], number: "99999-2026", employeeName: "Outra pessoa" }],
+      },
+      config: {},
+    });
+    assert.equal(response.statusCode, 200);
+    const saved = response.body.payload.state;
+    assert.equal(saved.quoteHistory.length, 1);
+    assert.equal(saved.quoteHistory[0].total, 150);
+    assert.equal(saved.serviceOrders.length, 1);
+    assert.equal(saved.serviceOrders[0].total, 150);
+    assert.equal(saved.serviceOrders[0].items[0].description, "Lona");
+    assert.equal(saved.serviceOrders[0].number, "00001-2026");
+    assert.equal(saved.serviceOrders[0].employeeName, "Ana");
+    assert.equal(saved.serviceOrders[0].paidAmount, 40);
+  });
+});
+
 test("equipe guarda senhas fora da resposta pública e exige a senha das configurações para cadastro", async () => {
   await withMockDatabase(async (database) => {
     const denied = await callApi("POST", { action: "save_team_member", name: "Ana", password: "senha-ana-123", adminPassword: "errada" });
