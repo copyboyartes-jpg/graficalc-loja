@@ -5339,10 +5339,12 @@ function calculateM2WorkbookFromConfig(state, config) {
   });
 
   const shouldGroupSameMaterials = state.m2CalcMode === "Somar materiais iguais";
-  const pricingAreaByProduct = {};
+  const materialKey = (row) => JSON.stringify([row.productId, row.mediaId || ""]);
+  const pricingAreaByMaterial = {};
   for (const row of baseRows) {
     if (!row.active) continue;
-    pricingAreaByProduct[row.productId] = (pricingAreaByProduct[row.productId] || 0) + row.effectiveArea;
+    const key = materialKey(row);
+    pricingAreaByMaterial[key] = (pricingAreaByMaterial[key] || 0) + row.effectiveArea;
   }
 
   const rows = baseRows.map((row) => {
@@ -5352,7 +5354,7 @@ function calculateM2WorkbookFromConfig(state, config) {
 
     const catalogProduct = catalog.find((item) => item.id === row.productId) || catalog[0];
     const pricing = config.m2Pricing?.[catalogProduct.pricingKey || catalogProduct.configKey] || [];
-    const pricingArea = shouldGroupSameMaterials ? pricingAreaByProduct[row.productId] || row.effectiveArea : row.effectiveArea;
+    const pricingArea = shouldGroupSameMaterials ? pricingAreaByMaterial[materialKey(row)] || row.effectiveArea : row.effectiveArea;
     const tier = getM2PricingBand(pricing, pricingArea);
     const pricePerM2 = Number(tier?.value || 0);
     const materialSubtotal = row.effectiveArea * pricePerM2;
@@ -5372,24 +5374,26 @@ function calculateM2WorkbookFromConfig(state, config) {
     };
   });
 
-  const totalsByProduct = {};
-  const materialTotalsByProduct = {};
-  const finishTotalsByProduct = {};
-  const fixedTotalsByProduct = {};
+  const totalsByMaterial = {};
+  const materialTotalsByMaterial = {};
+  const finishTotalsByMaterial = {};
+  const fixedTotalsByMaterial = {};
   for (const row of rows) {
     if (!row.active) continue;
     if (shouldGroupSameMaterials) {
-      totalsByProduct[row.productId] = (totalsByProduct[row.productId] || 0) + row.total;
-      materialTotalsByProduct[row.productId] = (materialTotalsByProduct[row.productId] || 0) + row.materialSubtotal;
-      finishTotalsByProduct[row.productId] = (finishTotalsByProduct[row.productId] || 0) + row.configuredFinishExtraTotal;
-      fixedTotalsByProduct[row.productId] = (fixedTotalsByProduct[row.productId] || 0) + row.fixedCharges;
+      const key = materialKey(row);
+      totalsByMaterial[key] = (totalsByMaterial[key] || 0) + row.total;
+      materialTotalsByMaterial[key] = (materialTotalsByMaterial[key] || 0) + row.materialSubtotal;
+      finishTotalsByMaterial[key] = (finishTotalsByMaterial[key] || 0) + row.configuredFinishExtraTotal;
+      fixedTotalsByMaterial[key] = (fixedTotalsByMaterial[key] || 0) + row.fixedCharges;
     }
   }
 
-  const firstActiveIndexByProduct = {};
+  const firstActiveIndexByMaterial = {};
   rows.forEach((row, index) => {
-    if (shouldGroupSameMaterials && row.active && typeof firstActiveIndexByProduct[row.productId] === "undefined") {
-      firstActiveIndexByProduct[row.productId] = index;
+    const key = materialKey(row);
+    if (shouldGroupSameMaterials && row.active && typeof firstActiveIndexByMaterial[key] === "undefined") {
+      firstActiveIndexByMaterial[key] = index;
     }
   });
 
@@ -5411,16 +5415,17 @@ function calculateM2WorkbookFromConfig(state, config) {
       };
     }
 
-    const groupTotal = totalsByProduct[row.productId] || 0;
-    const groupMaterialTotal = materialTotalsByProduct[row.productId] || 0;
-    const groupFinishTotal = finishTotalsByProduct[row.productId] || 0;
+    const key = materialKey(row);
+    const groupTotal = totalsByMaterial[key] || 0;
+    const groupMaterialTotal = materialTotalsByMaterial[key] || 0;
+    const groupFinishTotal = finishTotalsByMaterial[key] || 0;
     const groupBaseTotal = groupMaterialTotal + groupFinishTotal;
-    const groupFixedTotal = fixedTotalsByProduct[row.productId] || 0;
+    const groupFixedTotal = fixedTotalsByMaterial[key] || 0;
     const minimumApplied = groupMaterialTotal > 0 && groupMaterialTotal < minimumValue;
     const adjustedGroupBaseTotal = (minimumApplied ? minimumValue : groupMaterialTotal) + groupFinishTotal;
     const displayTotal = row.active
       ? minimumApplied
-        ? firstActiveIndexByProduct[row.productId] === index
+        ? firstActiveIndexByMaterial[key] === index
           ? minimumValue + row.configuredFinishExtraTotal + row.fixedCharges
           : row.configuredFinishExtraTotal + row.fixedCharges
         : row.total
