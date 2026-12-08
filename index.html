@@ -281,7 +281,15 @@
 
           <div class="toolbar">
             <button id="clear-color-rows-button" class="button button-danger" type="button">Limpar linhas</button>
+            <label class="toolbar-field">
+              <span>Modo de cálculo</span>
+              <select id="color-print-calc-mode">
+                <option value="Independente">Calcular separadamente</option>
+                <option value="Somar mesmo papel">Somar mesmo papel</option>
+              </select>
+            </label>
           </div>
+          <p class="helper-text">Ao somar, as impressões do mesmo papel entram juntas na faixa de preço de A4 ou A3. O tamanho personalizado usa a tabela A4. Cada item mantém seu próprio acabamento, corte e desconto.</p>
 
           <p class="helper-text status-note" id="color-feedback">
             O corte é sugerido automaticamente pela tabela, mas você pode substituir o valor em cada linha, se necessário.
@@ -1466,7 +1474,7 @@
       }
     })();
   </script>
-  <script src="./app.mjs?v=wire-o-20261208"></script>
+  <script src="./app.mjs?v=color-same-paper-20261208"></script>
 </body>
 </html>
 

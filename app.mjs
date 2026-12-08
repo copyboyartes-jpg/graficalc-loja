@@ -1543,6 +1543,7 @@ function createDefaultState() {
   return {
     budgetRowsVersion: 4,
     calcMode: "Independente",
+    colorPrintCalcMode: "Independente",
     m2CalcMode: "Independente",
     linearMeterCalcMode: "Independente",
     presets: {
@@ -1614,6 +1615,7 @@ function createQuoteHistorySnapshot(state) {
   return deepClone({
     budgetRowsVersion: state.budgetRowsVersion,
     calcMode: state.calcMode,
+    colorPrintCalcMode: state.colorPrintCalcMode,
     m2CalcMode: state.m2CalcMode,
     linearMeterCalcMode: state.linearMeterCalcMode,
     presets: state.presets,
@@ -2138,6 +2140,7 @@ function applyQuoteHistorySnapshot(state, snapshot) {
   const restored = mergeState(snapshot);
   const currentLogo = state.company.logoDataUrl;
   state.calcMode = restored.calcMode;
+  state.colorPrintCalcMode = restored.colorPrintCalcMode;
   state.m2CalcMode = restored.m2CalcMode;
   state.linearMeterCalcMode = restored.linearMeterCalcMode;
   state.presets = deepClone(restored.presets);
@@ -2590,6 +2593,7 @@ function mergeState(candidate) {
   const state = deepClone(defaults);
   state.editingQuoteId = typeof candidate.editingQuoteId === "string" ? candidate.editingQuoteId : "";
   state.calcMode = OPTIONS.calcModes.includes(candidate.calcMode) ? candidate.calcMode : state.calcMode;
+  state.colorPrintCalcMode = candidate.colorPrintCalcMode === "Somar mesmo papel" ? "Somar mesmo papel" : "Independente";
   state.m2CalcMode = OPTIONS.m2CalcModes.includes(candidate.m2CalcMode) ? candidate.m2CalcMode : state.m2CalcMode;
   state.linearMeterCalcMode = candidate.linearMeterCalcMode === "Juntar mesma base" ? "Juntar mesma base" : "Independente";
   state.presets = { ...state.presets, ...(candidate.presets || {}) };
@@ -5130,6 +5134,29 @@ function calculateColorPrintWorkbook(state, config) {
       estimatedCuts,
     };
   });
+
+  if (state.colorPrintCalcMode === "Somar mesmo papel") {
+    const groupKey = (row) => JSON.stringify([row.paperType, row.size === "A3" ? "A3" : "A4"]);
+    const groups = new Map();
+    for (const row of computedRows) {
+      if (!row.active || row.a4Impressions <= 0) continue;
+      const key = groupKey(row);
+      const tierQuantity = row.paperType === "Ímã de geladeira" ? row.a4Sheets : row.a4Impressions;
+      groups.set(key, (groups.get(key) || 0) + tierQuantity);
+    }
+    for (const row of computedRows) {
+      if (!row.active || row.a4Impressions <= 0) continue;
+      const sheet = getColorPrintSheetDefinition(row.size, config, row.paperType);
+      const pricingKey = getColorPaperPricingKey(row.paperType);
+      const magnetPricing = row.paperType === "Ímã de geladeira";
+      const tiers = magnetPricing ? config.colorPrintPricing[pricingKey] : sheet.pricingMap[pricingKey];
+      const printUnit = lookupTier(tiers, groups.get(groupKey(row))) * (magnetPricing && sheet.key === "A3" ? 2 : 1);
+      row.printTotal = row.a4Impressions * printUnit;
+      Object.assign(row, applyRowDiscount(row,
+        row.printTotal + row.finalCutPrice + row.colorExtrasTotal + row.artCreationFee,
+        toWholeNumber(row.quantity)));
+    }
+  }
 
   const activeRows = computedRows.filter((row) => row.active);
   const totalQuantity = activeRows.reduce((sum, row) => sum + toWholeNumber(row.quantity), 0);
@@ -9053,6 +9080,7 @@ async function initApp() {
 
   function renderPresetControls() {
     document.getElementById("calc-mode-select").value = state.calcMode;
+    document.getElementById("color-print-calc-mode").value = state.colorPrintCalcMode;
     document.getElementById("m2-calc-mode-select").value = state.m2CalcMode;
     document.getElementById("linear-meter-calc-mode-select").value = state.linearMeterCalcMode;
     document.getElementById("preset-print-type").innerHTML = buildOptions(OPTIONS.printTypes, state.presets.printType);
@@ -10903,6 +10931,12 @@ async function initApp() {
 
   document.getElementById("calc-mode-select").addEventListener("change", (event) => {
     state.calcMode = event.target.value;
+    persist();
+    renderRowsAndSummary();
+  });
+
+  document.getElementById("color-print-calc-mode").addEventListener("change", (event) => {
+    state.colorPrintCalcMode = event.target.value === "Somar mesmo papel" ? "Somar mesmo papel" : "Independente";
     persist();
     renderRowsAndSummary();
   });
