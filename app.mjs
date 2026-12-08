@@ -48,7 +48,7 @@ const OPTIONS = {
   sizes: ["A4", "A3", "A5", "A6"],
   colorPrintSizes: ["A4", "A3", "Tamanho personalizado"],
   printModes: ["Só frente", "Frente e verso"],
-  finishing: ["Sem acabamento", "Encadernação espiral", "Livreto"],
+  finishing: ["Sem acabamento", "Encadernação espiral", "Encadernação wire-o", "Livreto"],
   coverTypes: ["Sem capa", "Colorida so frente", "Colorida frente e verso"],
   backCoverTypes: ["Sem contracapa", "Colorida so frente", "Colorida frente e verso"],
   coverPapers: ["Sulfite 75g", "Papel couche 170g", "Papel couche 250g", "Papel couche 300g"],
@@ -1185,6 +1185,12 @@ function createDefaultConfig() {
     { min: 1, value: 17.6, label: "1 a 10 folhas" },
     { min: 11, value: 16, label: "Acima de 10 folhas" },
   ];
+  config.wireOPricing = {
+    upTo100: 14.4,
+    above10UpTo100: 12.65,
+    from101To150: 19.8,
+    from151To250: 29,
+  };
   config.serviceOrderTemplate = normalizeServiceOrderTemplate();
   return config;
 }
@@ -2372,6 +2378,13 @@ function mergeConfig(candidate) {
     merged.spiralPricing = sanitizeValue(candidate.spiralPricing);
   }
 
+  if (candidate.wireOPricing && typeof candidate.wireOPricing === "object") {
+    for (const key of Object.keys(defaults.wireOPricing)) {
+      const value = Number(candidate.wireOPricing[key]);
+      if (Number.isFinite(value) && value >= 0) merged.wireOPricing[key] = value;
+    }
+  }
+
   if (Array.isArray(candidate.bookletPricing)) {
     merged.bookletPricing = sanitizeValue(candidate.bookletPricing);
   }
@@ -3426,6 +3439,15 @@ function getSpiralUnitPrice(row, bindingSheetsPerCopy, config) {
   const unit = Number(band.rates?.[rateKey] || 0);
   const discount = ["Sem capas plásticas", "Sem capas plasticas"].includes(row.spiralOption) ? Number(config.spiralPlasticDiscount || 0) : 0;
   return Math.max(0, unit - discount) * (row.size === "A3" ? 2 : 1);
+}
+
+function getWireOUnitPrice(quantity, bindingSheetsPerCopy, config) {
+  if (bindingSheetsPerCopy <= 0 || bindingSheetsPerCopy > 250 || quantity <= 0) return 0;
+  const prices = config.wireOPricing || createDefaultConfig().wireOPricing;
+  const key = bindingSheetsPerCopy <= 100
+    ? quantity > 10 ? "above10UpTo100" : "upTo100"
+    : bindingSheetsPerCopy <= 150 ? "from101To150" : "from151To250";
+  return toMoneyNumber(prices[key]);
 }
 
 function getMenuLaminationLeavesPerCopy(row) {
@@ -4669,7 +4691,7 @@ function calculateWorkbook(state, config) {
 
     const groupKey = item.row.productType === "Cardápio plastificado"
       ? `${groupName}::cardapio::${item.row.size}::${item.row.menuLaminationScope}::${item.row.spiralOption}`
-      : `${groupName}::apostila`;
+      : `${groupName}::apostila::${item.row.finishing}`;
     if (!groupedRowsMap[groupKey]) {
       groupedRowsMap[groupKey] = [];
     }
@@ -4735,6 +4757,12 @@ function calculateWorkbook(state, config) {
       finishingTotal = groupQuantity * finishingUnit;
       if (sheetsPerCopy > 500) {
         warnings.push(`Grupo ${groupName}: a espiral vai até 500 folhas por apostila. Ajuste esse grupo manualmente.`);
+      }
+    } else if (finishingType === "Encadernação wire-o") {
+      finishingUnit = getWireOUnitPrice(groupQuantity, sheetsPerCopy, config);
+      finishingTotal = groupQuantity * finishingUnit;
+      if (sheetsPerCopy > 250) {
+        warnings.push(`Grupo ${groupName}: o wire-o tem preço cadastrado até 250 folhas por apostila. Ajuste esse grupo manualmente.`);
       }
     } else if (finishingType === "Livreto") {
       finishingUnit = getBookletUnitPrice(groupQuantity, config);
@@ -4819,6 +4847,12 @@ function calculateWorkbook(state, config) {
       finishingTotal = row.quantity * finishingUnit;
       if (bindingSheetsPerCopy > 500 && isRowActive(row)) {
         warnings.push(`Item ${index + 1}: a espiral vai até 500 folhas por apostila. Ajuste esse item manualmente.`);
+      }
+    } else if (row.finishing === "Encadernação wire-o") {
+      finishingUnit = getWireOUnitPrice(row.quantity, bindingSheetsPerCopy, config);
+      finishingTotal = row.quantity * finishingUnit;
+      if (bindingSheetsPerCopy > 250 && isRowActive(row)) {
+        warnings.push(`Item ${index + 1}: o wire-o tem preço cadastrado até 250 folhas por apostila. Ajuste esse item manualmente.`);
       }
     } else if (row.finishing === "Livreto") {
       finishingUnit = getBookletUnitPrice(row.quantity, config);
@@ -6261,6 +6295,16 @@ function createConfigSectionsMarkup(config, viewMode = "basic", activeSection = 
           "Encadernação espiral",
           createSpiralTableMarkup(config.spiralPricing),
           `Apostilas e cardápios A4/A5 usam esta mesma tabela por unidade, conforme faixa de folhas e quantidade de exemplares. Sem capas plásticas, descontar ${formatCurrency(config.spiralPlasticDiscount)} por unidade. Para A3, o valor final da encadernação é dobrado.`
+        ),
+        createInlineConfigBlockMarkup(
+          "Encadernação wire-o",
+          `<div class="config-field-grid">${[
+            ["upTo100", "1 a 10 encadernações, até 100 folhas"],
+            ["above10UpTo100", "11 ou mais encadernações, até 100 folhas"],
+            ["from101To150", "101 a 150 folhas"],
+            ["from151To250", "151 a 250 folhas"],
+          ].map(([key, label]) => `<label><span>${label}</span><input data-config-prefix="wire-o" data-config-key="${key}" type="number" min="0" step="0.01" value="${escapeHtml(config.wireOPricing[key])}"></label>`).join("")}</div>`,
+          "Preço por encadernação. As folhas são contadas após o corte e a imposição. A tabela informada não prevê desconto por capas plásticas nem preço acima de 250 folhas."
         ),
         createInlineConfigBlockMarkup(
           "Livreto",
@@ -11857,6 +11901,15 @@ async function initApp() {
       persist();
       renderRowsAndSummary();
       setConfigStatus("Tabela de resinados atualizada.", "success");
+      return;
+    }
+
+    if (prefix === "wire-o") {
+      if (!Object.hasOwn(config.wireOPricing, key)) return;
+      config.wireOPricing[key] = toMoneyNumber(target.value);
+      persist();
+      renderRowsAndSummary();
+      setConfigStatus("Preço de wire-o atualizado.", "success");
       return;
     }
 
