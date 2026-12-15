@@ -65,6 +65,9 @@ const OPTIONS = {
     "Metalizado branco",
     "Metalizado amarelo",
     "Ímã de geladeira",
+    "Adesivo BOPP metalizado",
+    "Adesivo vinil laser",
+    "Adesivo papel",
   ],
   credentialMaterials: [
     "Couche 250g",
@@ -91,7 +94,22 @@ const OPTIONS = {
   freeQuoteDiscountTypes: ["R$", "%"],
 };
 
-const APOSTILA_INNER_PAPERS = OPTIONS.colorPaperTypes.filter((paper) => paper !== "Ímã de geladeira");
+const SPECIAL_CUT_ONLY_PAPERS = ["Adesivo BOPP metalizado", "Adesivo vinil laser", "Adesivo papel"];
+const APOSTILA_INNER_PAPERS = OPTIONS.colorPaperTypes.filter((paper) => paper !== "Ímã de geladeira" && !SPECIAL_CUT_ONLY_PAPERS.includes(paper));
+
+const SPECIAL_CUT_PAPERS = [
+  { key: "bopp-metalizado-a3", label: "Adesivo BOPP metalizado A3", size: "A3", papers: ["Adesivo BOPP metalizado"], values: [25, 18, 15, 16, 14, 12.5] },
+  { key: "vinil-laser-a3", label: "Adesivo vinil laser branco/transparente A3", size: "A3", papers: ["Adesivo vinil laser"], values: [25, 17, 14, 13, 12, 11] },
+  { key: "adesivo-papel-a3", label: "Adesivo papel A3", size: "A3", papers: ["Adesivo papel"], values: [20, 14, 13, 11, 10, 9.5] },
+  { key: "papel-250-a3", label: "Couche 250g / Offset 240g A3", size: "A3", papers: ["Couche 250g", "Offset 240g"], values: [20, 14, 12, 10, 9, 8.5] },
+  { key: "papel-300-a3", label: "Papel 300g A3", size: "A3", papers: ["Couche 300g"], values: [25, 15, 13, 12, 11, 10] },
+  { key: "metalizado-a4", label: "Papel metalizado A4", size: "A4", papers: ["Metalizado branco", "Metalizado amarelo"], values: [20, 15, 13, 12, 11, 9] },
+];
+const SPECIAL_CUT_TIER_MINIMUMS = [1, 2, 6, 11, 31, 101];
+
+function getSpecialCutPaper(paperType) {
+  return SPECIAL_CUT_PAPERS.find((material) => material.papers.includes(paperType)) || null;
+}
 
 const BLOCK_CATALOG = Array.isArray(window.BLOCK_CATALOG) ? window.BLOCK_CATALOG : [];
 const BLOCK_TAB_LABELS = {
@@ -1185,6 +1203,10 @@ function createDefaultConfig() {
     { min: 1, value: 17.6, label: "1 a 10 folhas" },
     { min: 11, value: 16, label: "Acima de 10 folhas" },
   ];
+  config.colorSpecialCutPricing = Object.fromEntries(SPECIAL_CUT_PAPERS.map((material) => [
+    material.key,
+    material.values.map((value, index) => ({ min: SPECIAL_CUT_TIER_MINIMUMS[index], value })),
+  ]));
   config.wireOPricing = {
     upTo100: 14.4,
     above10UpTo100: 12.65,
@@ -1234,6 +1256,7 @@ function createDefaultColorPrintRow(index) {
     paperType: "Sulfite 75g",
     quantity: 0,
     cutPriceOverride: "",
+    specialCut: false,
     holeOption: "Sem furo",
     foldOption: "Sem dobra",
     laminationOption: "Sem plastificação",
@@ -2408,6 +2431,19 @@ function mergeConfig(candidate) {
     }
   }
 
+  if (candidate.colorSpecialCutPricing && typeof candidate.colorSpecialCutPricing === "object") {
+    for (const material of SPECIAL_CUT_PAPERS) {
+      const savedTiers = candidate.colorSpecialCutPricing[material.key];
+      if (!Array.isArray(savedTiers)) continue;
+      merged.colorSpecialCutPricing[material.key] = SPECIAL_CUT_TIER_MINIMUMS.map((min, index) => ({
+        min,
+        value: Number.isFinite(Number(savedTiers[index]?.value)) && Number(savedTiers[index].value) >= 0
+          ? Number(savedTiers[index].value)
+          : defaults.colorSpecialCutPricing[material.key][index].value,
+      }));
+    }
+  }
+
   if (candidate.colorPrintSheetArea && typeof candidate.colorPrintSheetArea === "object") {
     merged.colorPrintSheetArea = {
       ...merged.colorPrintSheetArea,
@@ -2727,6 +2763,7 @@ function mergeState(candidate) {
       cutPriceOverride: row?.cutPriceOverride === "" || row?.cutPriceOverride === null || typeof row?.cutPriceOverride === "undefined"
         ? ""
         : toMoneyNumber(row?.cutPriceOverride),
+      specialCut: row?.specialCut === true,
       holeOption: COLOR_EXTRA_OPTIONS.holes.includes(row?.holeOption) ? row.holeOption : "Sem furo",
       foldOption: row?.foldOption === "Dobra"
         ? "1 dobra"
@@ -3489,7 +3526,7 @@ function getColorPaperPricingKey(paperType) {
   return "300g";
 }
 
-function getColorPrintSheetDefinition(size, config, paperType = "") {
+function getColorPrintSheetDefinition(size, config, paperType = "", specialCut = false) {
   const customSheet = config?.colorPrintSheetArea || createDefaultConfig().colorPrintSheetArea;
   if (size === "A3") {
     return {
@@ -3502,11 +3539,13 @@ function getColorPrintSheetDefinition(size, config, paperType = "") {
   }
   if (size === "Tamanho personalizado") {
     const isFridgeMagnet = paperType === "Ímã de geladeira";
+    const specialSheet = specialCut ? getSpecialCutPaper(paperType) : null;
+    const useA3 = specialSheet?.size === "A3";
     return {
       key: "custom",
-      label: isFridgeMagnet ? "A4" : "Tamanho personalizado",
-      widthMm: isFridgeMagnet ? A4_WIDTH_MM : Number(customSheet.widthMm || 0),
-      heightMm: isFridgeMagnet ? A4_HEIGHT_MM : Number(customSheet.heightMm || 0),
+      label: useA3 ? "A3" : isFridgeMagnet || specialSheet ? "A4" : "Tamanho personalizado",
+      widthMm: useA3 ? A3_WIDTH_MM : isFridgeMagnet || specialSheet ? A4_WIDTH_MM : Number(customSheet.widthMm || 0),
+      heightMm: useA3 ? A3_HEIGHT_MM : isFridgeMagnet || specialSheet ? A4_HEIGHT_MM : Number(customSheet.heightMm || 0),
       pricingMap: config?.colorPrintPricing,
     };
   }
@@ -3536,12 +3575,21 @@ function getColorPrintDisplaySize(row) {
 }
 
 function getColorPrintQuoteDetail(row) {
-  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}`;
+  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}${row.specialCut ? " | Corte especial em máquina" : ""}`;
 }
 
 function normalizeColorPrintRowBySize(row) {
   if (!row) {
     return row;
+  }
+
+  if (SPECIAL_CUT_ONLY_PAPERS.includes(row.paperType)) row.specialCut = true;
+  const specialPaper = getSpecialCutPaper(row.paperType);
+  if (row.specialCut && !specialPaper) row.specialCut = false;
+  if (row.specialCut && row.size !== "Tamanho personalizado") row.size = specialPaper.size;
+  if (row.specialCut) {
+    row.printMode = "Só frente";
+    row.cutPriceOverride = "";
   }
 
   if (isPredefinedColorPrintSize(row.size)) {
@@ -5000,7 +5048,7 @@ function calculateColorPrintWorkbook(state, config) {
     const rawBleedMm = Math.max(0, toDecimalNumber(row.bleedMm));
     const quantity = toWholeNumber(row.quantity);
     const active = isColorPrintRowActive(row);
-    const sheet = getColorPrintSheetDefinition(row.size, config, row.paperType);
+    const sheet = getColorPrintSheetDefinition(row.size, config, row.paperType, row.specialCut);
     const pricingMap = sheet.pricingMap || config.colorPrintPricing;
     const sizeLabel = sheet.label || row.size || "A4";
     const predefinedSize = isPredefinedColorPrintSize(sheet.key);
@@ -5088,12 +5136,16 @@ function calculateColorPrintWorkbook(state, config) {
     const pricingKey = getColorPaperPricingKey(row.paperType);
     const magnetPricing = row.paperType === "Ímã de geladeira";
     const pricingTiers = magnetPricing ? config.colorPrintPricing[pricingKey] : pricingMap[pricingKey];
-    const printUnit = lookupTier(pricingTiers, magnetPricing ? a4Sheets : a4Impressions) * (magnetPricing && sheet.key === "A3" ? 2 : 1);
-    const printTotal = a4Impressions * printUnit;
+    const specialPaper = row.specialCut ? getSpecialCutPaper(row.paperType) : null;
+    const specialTiers = specialPaper ? config.colorSpecialCutPricing?.[specialPaper.key] : null;
+    const printUnit = specialPaper
+      ? lookupTier(specialTiers, a4Sheets)
+      : lookupTier(pricingTiers, magnetPricing ? a4Sheets : a4Impressions) * (magnetPricing && sheet.key === "A3" ? 2 : 1);
+    const printTotal = (specialPaper ? a4Sheets : a4Impressions) * printUnit;
     const estimatedCuts = predefinedSize ? 0 : estimateCuts(fit.cols, fit.rows);
     let suggestedCutPrice = 0;
 
-    if (!predefinedSize && fit.itemsPerSheet > 1 && estimatedCuts > 0) {
+    if (!specialPaper && !predefinedSize && fit.itemsPerSheet > 1 && estimatedCuts > 0) {
       if (a4Sheets <= 5) {
         suggestedCutPrice = lookupSmallJobCutValue(config.cutPricing, fit.itemsPerSheet);
       } else {
@@ -5101,7 +5153,7 @@ function calculateColorPrintWorkbook(state, config) {
       }
     }
 
-    const finalCutPrice = row.cutPriceOverride === "" ? suggestedCutPrice : toMoneyNumber(row.cutPriceOverride);
+    const finalCutPrice = specialPaper ? 0 : row.cutPriceOverride === "" ? suggestedCutPrice : toMoneyNumber(row.cutPriceOverride);
     const colorExtras = calculateColorExtras(row, effectiveWidth, effectiveHeight, quantity, config);
     const artCreationFee = getArtCreationFee(row);
     const rowDiscount = applyRowDiscount(row, printTotal + finalCutPrice + colorExtras.total + artCreationFee, quantity);
@@ -5136,22 +5188,23 @@ function calculateColorPrintWorkbook(state, config) {
   });
 
   if (state.colorPrintCalcMode === "Somar mesmo papel") {
-    const groupKey = (row) => JSON.stringify([row.paperType, row.size === "A3" ? "A3" : "A4"]);
+    const groupKey = (row) => JSON.stringify([row.paperType, row.specialCut ? "especial" : "comum", row.specialCut ? getSpecialCutPaper(row.paperType)?.size : row.size === "A3" ? "A3" : "A4"]);
     const groups = new Map();
     for (const row of computedRows) {
       if (!row.active || row.a4Impressions <= 0) continue;
       const key = groupKey(row);
-      const tierQuantity = row.paperType === "Ímã de geladeira" ? row.a4Sheets : row.a4Impressions;
+      const tierQuantity = row.specialCut || row.paperType === "Ímã de geladeira" ? row.a4Sheets : row.a4Impressions;
       groups.set(key, (groups.get(key) || 0) + tierQuantity);
     }
     for (const row of computedRows) {
       if (!row.active || row.a4Impressions <= 0) continue;
-      const sheet = getColorPrintSheetDefinition(row.size, config, row.paperType);
+      const sheet = getColorPrintSheetDefinition(row.size, config, row.paperType, row.specialCut);
       const pricingKey = getColorPaperPricingKey(row.paperType);
       const magnetPricing = row.paperType === "Ímã de geladeira";
-      const tiers = magnetPricing ? config.colorPrintPricing[pricingKey] : sheet.pricingMap[pricingKey];
-      const printUnit = lookupTier(tiers, groups.get(groupKey(row))) * (magnetPricing && sheet.key === "A3" ? 2 : 1);
-      row.printTotal = row.a4Impressions * printUnit;
+      const specialPaper = row.specialCut ? getSpecialCutPaper(row.paperType) : null;
+      const tiers = specialPaper ? config.colorSpecialCutPricing?.[specialPaper.key] : magnetPricing ? config.colorPrintPricing[pricingKey] : sheet.pricingMap[pricingKey];
+      const printUnit = lookupTier(tiers, groups.get(groupKey(row))) * (!specialPaper && magnetPricing && sheet.key === "A3" ? 2 : 1);
+      row.printTotal = (specialPaper ? row.a4Sheets : row.a4Impressions) * printUnit;
       Object.assign(row, applyRowDiscount(row,
         row.printTotal + row.finalCutPrice + row.colorExtrasTotal + row.artCreationFee,
         toWholeNumber(row.quantity)));
@@ -6453,6 +6506,11 @@ function createConfigSectionsMarkup(config, viewMode = "basic", activeSection = 
       createColorExtrasConfigMarkup(config.colorPrintExtras)
     ),
     createConfigCardMarkup(
+      "Impressão com corte especial em máquina",
+      "Preço completo por folha impressa e cortada. O corte comum não é cobrado novamente. Tabela para impressão só frente.",
+      createSpecialCutConfigMarkup(config.colorSpecialCutPricing)
+    ),
+    createConfigCardMarkup(
       "Cordões e produtos prontos",
       "Configure aqui os cordões usados na credencial e os itens vendidos separadamente na aba de produtos prontos.",
       createCredentialLanyardPricingMarkup(config.credentialLanyardPricing)
@@ -7017,6 +7075,14 @@ function createColorCutTableMarkup(cutPricing) {
   `;
 }
 
+function createSpecialCutConfigMarkup(pricing) {
+  const labels = ["1 folha", "2 a 5 folhas", "6 a 10 folhas", "11 a 30 folhas", "31 a 100 folhas", "101 folhas ou mais"];
+  return SPECIAL_CUT_PAPERS.map((material) => createInlineConfigBlockMarkup(
+    material.label,
+    `<div class="table-shell"><table class="config-table"><thead><tr><th>Faixa</th><th>Valor por folha (R$)</th></tr></thead><tbody>${labels.map((label, index) => `<tr><td>${label}</td><td><input data-config-prefix="special-cut-${material.key}" data-config-row="${index}" data-config-key="value" type="number" min="0" step="0.01" value="${escapeHtml(pricing?.[material.key]?.[index]?.value ?? material.values[index])}"></td></tr>`).join("")}</tbody></table></div>`
+  )).join("");
+}
+
 function createColorExtrasConfigMarkup(colorPrintExtras) {
   const extras = colorPrintExtras || createDefaultConfig().colorPrintExtras;
   return [
@@ -7541,6 +7607,7 @@ function createM2FinishPickerMarkup(row, config) {
 
 function getColorFinishSelectionCount(row) {
   let count = 0;
+  if (row.specialCut) count += 1;
   if (row.cutPriceOverride !== "" && row.cutPriceOverride !== null && typeof row.cutPriceOverride !== "undefined") count += 1;
   if (row.holeOption && row.holeOption !== "Sem furo") count += 1;
   if (row.foldOption && row.foldOption !== "Sem dobra") count += 1;
@@ -7659,6 +7726,7 @@ function getConfigArrayByPrefix(config, prefix) {
   if (prefix === "spiral") return config.spiralPricing;
   if (prefix === "cut-up5") return config.cutPricing.upToFiveSheets;
   if (prefix === "cut-above5") return config.cutPricing;
+  if (prefix.startsWith("special-cut-")) return config.colorSpecialCutPricing?.[prefix.slice(12)];
   if (prefix === "credential-lanyard-printed") return config.credentialLanyardPricing?.printed;
   if (prefix === "credential-lanyard-printed-package") return config.credentialLanyardPricing?.printedPackages;
   if (prefix === "color-extra-hole") return config.colorPrintExtras?.holes;
@@ -9542,7 +9610,7 @@ async function initApp() {
             <td><input class="cell-input" name="widthMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.widthMm > 0 ? escapeHtml(row.widthMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="heightMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.heightMm > 0 ? escapeHtml(row.heightMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="bleedMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.bleedMm > 0 ? escapeHtml(row.bleedMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
-            <td><select class="cell-select" name="printMode">${buildOptions(OPTIONS.printModes, row.printMode)}</select></td>
+            <td><select class="cell-select" name="printMode"${row.specialCut ? " disabled" : ""}>${buildOptions(OPTIONS.printModes, row.printMode)}</select></td>
             <td><select class="cell-select" name="paperType">${buildOptions(OPTIONS.colorPaperTypes, row.paperType)}</select></td>
             <td><input class="cell-input" name="quantity" type="number" min="0" step="1" value="${row.quantity > 0 ? escapeHtml(row.quantity) : ""}"></td>
             <td><span class="readonly-value subtle">${formatInteger(row.itemsPerSheet)}</span></td>
@@ -10144,6 +10212,7 @@ async function initApp() {
     closeColorFinishPopover();
 
     const selectedCount = getColorFinishSelectionCount(row);
+    const specialCutAvailable = Boolean(getSpecialCutPaper(row.paperType));
     const activeTotal = (row.finalCutPrice || 0) + (row.colorExtrasTotal || 0);
     const popover = document.createElement("div");
     popover.id = "color-finish-popover";
@@ -10167,7 +10236,14 @@ async function initApp() {
       </label>
       <div class="finish-popover-list">
         <label class="finish-picker-option">
-          <input type="checkbox" value="cut"${row.cutPriceOverride !== "" ? " checked" : ""} data-color-finish-card>
+          <input type="checkbox" value="special-cut"${row.specialCut ? " checked" : ""}${specialCutAvailable ? "" : " disabled"} data-color-finish-field="specialCut">
+          <div class="finish-picker-option-body"><div class="finish-option-copy">
+            <span class="finish-option-label">Corte especial em máquina</span>
+            <small>${specialCutAvailable ? `Impressão e corte pela tabela de ${escapeHtml(getSpecialCutPaper(row.paperType).size)}; somente frente.` : "Disponível para os papéis e adesivos da tabela de corte especial."}</small>
+          </div></div>
+        </label>
+        <label class="finish-picker-option">
+          <input type="checkbox" value="cut"${row.cutPriceOverride !== "" ? " checked" : ""}${row.specialCut ? " disabled" : ""} data-color-finish-card>
           <div class="finish-picker-option-body">
             <div class="finish-option-copy">
               <span class="finish-option-label">Corte</span>
@@ -10175,7 +10251,7 @@ async function initApp() {
             </div>
             <div class="finish-eyelet-settings">
               <span>Valor final</span>
-              <input type="number" min="0" step="0.01" value="${row.cutPriceOverride === "" ? "" : escapeHtml(row.cutPriceOverride)}" placeholder="${row.suggestedCutPrice > 0 ? row.suggestedCutPrice.toFixed(2) : "0.00"}" data-color-finish-field="cutPriceOverride">
+              <input type="number" min="0" step="0.01" value="${row.cutPriceOverride === "" ? "" : escapeHtml(row.cutPriceOverride)}" placeholder="${row.suggestedCutPrice > 0 ? row.suggestedCutPrice.toFixed(2) : "0.00"}"${row.specialCut ? " disabled" : ""} data-color-finish-field="cutPriceOverride">
               <span>R$</span>
             </div>
           </div>
@@ -10212,7 +10288,7 @@ async function initApp() {
         </label>
       </div>
       <div class="finish-popover-footer">
-        <span class="finish-popover-summary">${escapeHtml(selectedCount ? `${selectedCount} acabamento(s) ativo(s) | ${formatCurrency(activeTotal)}` : "Nenhum acabamento selecionado")}</span>
+        <span class="finish-popover-summary">${escapeHtml(selectedCount ? `${selectedCount} acabamento(s) ativo(s) | ${row.specialCut ? "Corte especial incluído na impressão" : formatCurrency(activeTotal)}` : "Nenhum acabamento selecionado")}</span>
         <button type="button" class="button finish-popover-clear" data-color-finish-clear>Limpar seleção</button>
       </div>
     `;
@@ -10239,11 +10315,15 @@ async function initApp() {
 
     const updateRowFromPopover = () => {
       const cutInput = popover.querySelector('[data-color-finish-field="cutPriceOverride"]');
+      const specialCutInput = popover.querySelector('[data-color-finish-field="specialCut"]');
       const holeSelect = popover.querySelector('[data-color-finish-field="holeOption"]');
       const foldSelect = popover.querySelector('[data-color-finish-field="foldOption"]');
 
       if (cutInput instanceof HTMLInputElement) {
         row.cutPriceOverride = cutInput.value === "" ? "" : toMoneyNumber(cutInput.value);
+      }
+      if (specialCutInput instanceof HTMLInputElement) {
+        row.specialCut = specialCutAvailable && specialCutInput.checked;
       }
       if (holeSelect instanceof HTMLSelectElement) {
         row.holeOption = holeSelect.value || "Sem furo";
@@ -10265,6 +10345,7 @@ async function initApp() {
 
       if (target.closest("[data-color-finish-none]")) {
         row.cutPriceOverride = "";
+        row.specialCut = false;
         row.holeOption = "Sem furo";
         row.foldOption = "Sem dobra";
         normalizeColorPrintRowBySize(row);
@@ -10275,6 +10356,7 @@ async function initApp() {
       }
 
       updateRowFromPopover();
+      if (target.closest('[data-color-finish-field="specialCut"]')) closeColorFinishPopover();
     });
 
     popover.addEventListener("click", (event) => {
@@ -10284,6 +10366,7 @@ async function initApp() {
       }
       if (event.target.closest("[data-color-finish-clear]")) {
         row.cutPriceOverride = "";
+        row.specialCut = false;
         row.holeOption = "Sem furo";
         row.foldOption = "Sem dobra";
         normalizeColorPrintRowBySize(row);
