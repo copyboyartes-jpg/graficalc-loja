@@ -101,8 +101,8 @@ const SPECIAL_CUT_PAPERS = [
   { key: "bopp-metalizado-a3", label: "Adesivo BOPP metalizado A3", size: "A3", papers: ["Adesivo BOPP metalizado"], values: [25, 18, 15, 16, 14, 12.5] },
   { key: "vinil-laser-a3", label: "Adesivo vinil laser branco/transparente A3", size: "A3", papers: ["Adesivo vinil laser"], values: [25, 17, 14, 13, 12, 11] },
   { key: "adesivo-papel-a3", label: "Adesivo papel A3", size: "A3", papers: ["Adesivo papel"], values: [20, 14, 13, 11, 10, 9.5] },
-  { key: "papel-250-a3", label: "Couche 250g / Offset 240g A3", size: "A3", papers: ["Couche 250g", "Offset 240g"], values: [20, 14, 12, 10, 9, 8.5] },
-  { key: "papel-300-a3", label: "Papel 300g A3", size: "A3", papers: ["Couche 300g"], values: [25, 15, 13, 12, 11, 10] },
+  { key: "papel-250-a3", label: "Couche 250g (305 x 457 mm) / Offset 240g (A3)", size: "A3", papers: ["Couche 250g", "Offset 240g"], values: [20, 14, 12, 10, 9, 8.5] },
+  { key: "papel-300-a3", label: "Papel couche 300g (305 x 457 mm)", size: "A3", papers: ["Couche 300g"], values: [25, 15, 13, 12, 11, 10] },
   { key: "metalizado-a4", label: "Papel metalizado A4", size: "A4", papers: ["Metalizado branco", "Metalizado amarelo"], values: [20, 15, 13, 12, 11, 9] },
 ];
 const SPECIAL_CUT_TIER_MINIMUMS = [1, 2, 6, 11, 31, 101];
@@ -272,6 +272,9 @@ const COLOR_EXTRA_OPTIONS = {
 };
 const A3_WIDTH_MM = 420;
 const A3_HEIGHT_MM = 297;
+const HEAVY_COUCHE_WIDTH_MM = 457;
+const HEAVY_COUCHE_HEIGHT_MM = 305;
+const HEAVY_COUCHE_SHEET_LABEL = "305 x 457 mm (12 x 18 pol.)";
 const RESIN_MARGIN_MM = 3;
 
 const RESIN_MATERIAL_LABELS = {
@@ -3382,16 +3385,19 @@ function hasAutomaticApostilaImposition(row) {
 function getApostilaSizeDetail(row) {
   const size = row.size || "A4";
   const pagesPerSheet = getApostilaInnerPagesPerSheet(row);
+  const stockDetail = size === "A3" && row.printType === "Colorido laser" && usesHeavyCoucheSheet(row.innerPaper)
+    ? `; miolo em folha ${HEAVY_COUCHE_SHEET_LABEL}` : "";
   if (row.finishing === "Livreto" && size === "A3") {
-    return "Livreto A4 final (impresso em folha A3, 2 páginas por face)";
+    const sheetLabel = stockDetail ? HEAVY_COUCHE_SHEET_LABEL : "A3";
+    return `Livreto A4 final (impresso em folha ${sheetLabel}, 2 páginas por face)`;
   }
   if (row.finishing === "Livreto" && size === "A4") {
     return "Livreto A5 final (impresso em folha A4, 2 páginas por face)";
   }
   if ((size === "A4" || size === "A3") && pagesPerSheet > 1) {
-    return `Apostila tamanho ${size} impressa com ${pagesPerSheet} páginas por folha`;
+    return `Apostila tamanho ${size} impressa com ${pagesPerSheet} páginas por folha${stockDetail}`;
   }
-  return `Tamanho ${size}`;
+  return `Tamanho ${size}${stockDetail}`;
 }
 
 function getApostilaLaserPricing(size, paper, config) {
@@ -3526,26 +3532,31 @@ function getColorPaperPricingKey(paperType) {
   return "300g";
 }
 
+function usesHeavyCoucheSheet(paperType) {
+  return ["Couche 250g", "Couche 300g", "Papel couche 250g", "Papel couche 300g"].includes(paperType);
+}
+
 function getColorPrintSheetDefinition(size, config, paperType = "", specialCut = false) {
   const customSheet = config?.colorPrintSheetArea || createDefaultConfig().colorPrintSheetArea;
+  const heavyCouche = usesHeavyCoucheSheet(paperType);
   if (size === "A3") {
     return {
       key: "A3",
-      label: "A3",
-      widthMm: A3_WIDTH_MM,
-      heightMm: A3_HEIGHT_MM,
+      label: heavyCouche ? HEAVY_COUCHE_SHEET_LABEL : "A3",
+      widthMm: heavyCouche ? HEAVY_COUCHE_WIDTH_MM : A3_WIDTH_MM,
+      heightMm: heavyCouche ? HEAVY_COUCHE_HEIGHT_MM : A3_HEIGHT_MM,
       pricingMap: config?.colorPrintPricingA3 || createDefaultConfig().colorPrintPricingA3,
     };
   }
   if (size === "Tamanho personalizado") {
     const isFridgeMagnet = paperType === "Ímã de geladeira";
     const specialSheet = specialCut ? getSpecialCutPaper(paperType) : null;
-    const useA3 = specialSheet?.size === "A3";
+    const useA3 = heavyCouche || specialSheet?.size === "A3";
     return {
       key: "custom",
-      label: useA3 ? "A3" : isFridgeMagnet || specialSheet ? "A4" : "Tamanho personalizado",
-      widthMm: useA3 ? A3_WIDTH_MM : isFridgeMagnet || specialSheet ? A4_WIDTH_MM : Number(customSheet.widthMm || 0),
-      heightMm: useA3 ? A3_HEIGHT_MM : isFridgeMagnet || specialSheet ? A4_HEIGHT_MM : Number(customSheet.heightMm || 0),
+      label: heavyCouche ? HEAVY_COUCHE_SHEET_LABEL : useA3 ? "A3" : isFridgeMagnet || specialSheet ? "A4" : "Tamanho personalizado",
+      widthMm: heavyCouche ? HEAVY_COUCHE_WIDTH_MM : useA3 ? A3_WIDTH_MM : isFridgeMagnet || specialSheet ? A4_WIDTH_MM : Number(customSheet.widthMm || 0),
+      heightMm: heavyCouche ? HEAVY_COUCHE_HEIGHT_MM : useA3 ? A3_HEIGHT_MM : isFridgeMagnet || specialSheet ? A4_HEIGHT_MM : Number(customSheet.heightMm || 0),
       pricingMap: useA3 ? config?.colorPrintPricingA3 : config?.colorPrintPricing,
     };
   }
@@ -3568,14 +3579,18 @@ function usesCustomColorPrintSize(size) {
 
 function getColorPrintDisplaySize(row) {
   if (isPredefinedColorPrintSize(row.size)) {
-    return row.size || "A4";
+    return row.size === "A3" && usesHeavyCoucheSheet(row.paperType)
+      ? HEAVY_COUCHE_SHEET_LABEL
+      : row.size || "A4";
   }
 
   return `${formatMeasure(row.widthMm)} x ${formatMeasure(row.heightMm)} cm`;
 }
 
 function getColorPrintQuoteDetail(row) {
-  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}${row.specialCut ? ` | Corte especial em máquina${row.printMode === "Frente e verso" ? " (verso pela tabela de impressão)" : ""}` : ""}`;
+  const stockDetail = usesCustomColorPrintSize(row.size) && usesHeavyCoucheSheet(row.paperType)
+    ? ` | Folha ${HEAVY_COUCHE_SHEET_LABEL}` : "";
+  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}${stockDetail}${row.specialCut ? ` | Corte especial em máquina${row.printMode === "Frente e verso" ? " (verso pela tabela de impressão)" : ""}` : ""}`;
 }
 
 function normalizeColorPrintRowBySize(row) {
@@ -5192,7 +5207,7 @@ function calculateColorPrintWorkbook(state, config) {
   });
 
   if (state.colorPrintCalcMode === "Somar mesmo papel") {
-    const groupKey = (row) => JSON.stringify([row.paperType, row.specialCut ? "especial" : "comum", row.specialCut ? getSpecialCutPaper(row.paperType)?.size : row.size === "A3" ? "A3" : "A4"]);
+    const groupKey = (row) => JSON.stringify([row.paperType, row.specialCut ? "especial" : "comum", row.specialCut ? getSpecialCutPaper(row.paperType)?.size : row.size === "A3" || usesHeavyCoucheSheet(row.paperType) ? "A3" : "A4"]);
     const groups = new Map();
     const backGroups = new Map();
     for (const row of computedRows) {
@@ -5925,6 +5940,14 @@ function buildOptions(options, currentValue) {
   return options
     .map((option) => `<option value="${escapeHtml(option)}"${option === currentValue ? " selected" : ""}>${escapeHtml(option)}</option>`)
     .join("");
+}
+
+function buildColorPrintSizeOptions(row) {
+  return OPTIONS.colorPrintSizes.map((size) => {
+    const label = size === "A3" && usesHeavyCoucheSheet(row.paperType)
+      ? HEAVY_COUCHE_SHEET_LABEL : size;
+    return `<option value="${escapeHtml(size)}"${size === row.size ? " selected" : ""}>${escapeHtml(label)}</option>`;
+  }).join("");
 }
 
 function buildSpiralOptions(currentValue) {
@@ -7211,7 +7234,7 @@ function createColorPrintA3ConfigMarkup(colorPrintPricingA3) {
       )
     ),
     createInlineConfigBlockMarkup(
-      "Couche 250 / Offset 240 / Reciclato 240",
+      "Couche 250 (305 x 457 mm) / Offset 240 / Reciclato 240 (A3)",
       createTableMarkup(
         ["Qtd mínima", "Valor", "Faixa"],
         pricing["250g"],
@@ -7224,7 +7247,7 @@ function createColorPrintA3ConfigMarkup(colorPrintPricingA3) {
       )
     ),
     createInlineConfigBlockMarkup(
-      "Couche 300 / Metalizados",
+      "Couche 300 (305 x 457 mm) / Metalizados (A3)",
       createTableMarkup(
         ["Qtd mínima", "Valor", "Faixa"],
         pricing["300g"],
@@ -7877,13 +7900,15 @@ function buildApostilaCoverDetail(row) {
   const parts = [];
   const hasCover = (row.coverType && row.coverType !== "Sem capa") || Number(row.coverTotal) > 0;
   const hasBackCover = (row.backCoverType && row.backCoverType !== "Sem contracapa") || Number(row.backTotal) > 0;
+  const paperDetail = (paper) => row.size === "A3" && usesHeavyCoucheSheet(paper)
+    ? `${paper} (folha ${HEAVY_COUCHE_SHEET_LABEL})` : paper;
 
   if (hasCover) {
-    parts.push(`Capa: ${row.coverType && row.coverType !== "Sem capa" ? row.coverType : "Colorida"} | ${row.coverPaper || "Papel não informado"}`);
+    parts.push(`Capa: ${row.coverType && row.coverType !== "Sem capa" ? row.coverType : "Colorida"} | ${paperDetail(row.coverPaper || "Papel não informado")}`);
   }
 
   if (hasBackCover) {
-    parts.push(`Contracapa: ${row.backCoverType && row.backCoverType !== "Sem contracapa" ? row.backCoverType : "Colorida"} | ${row.backCoverPaper || "Papel não informado"}`);
+    parts.push(`Contracapa: ${row.backCoverType && row.backCoverType !== "Sem contracapa" ? row.backCoverType : "Colorida"} | ${paperDetail(row.backCoverPaper || "Papel não informado")}`);
   }
 
   return parts.join(" | ");
@@ -9618,7 +9643,7 @@ async function initApp() {
           <tr class="${row.active ? "" : "is-empty"}" data-color-row-index="${index}">
             <td><strong>${String(index + 1).padStart(2, "0")}</strong></td>
             <td><input class="cell-input description" name="description" value="${escapeHtml(row.description)}"></td>
-            <td><select class="cell-select" name="size">${buildOptions(OPTIONS.colorPrintSizes, row.size || "A4")}</select></td>
+            <td><select class="cell-select" name="size">${buildColorPrintSizeOptions(row)}</select></td>
             <td><input class="cell-input" name="widthMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.widthMm > 0 ? escapeHtml(row.widthMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="heightMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.heightMm > 0 ? escapeHtml(row.heightMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="bleedMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.bleedMm > 0 ? escapeHtml(row.bleedMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
@@ -9626,7 +9651,7 @@ async function initApp() {
             <td><select class="cell-select" name="paperType">${buildOptions(OPTIONS.colorPaperTypes, row.paperType)}</select></td>
             <td><input class="cell-input" name="quantity" type="number" min="0" step="1" value="${row.quantity > 0 ? escapeHtml(row.quantity) : ""}"></td>
             <td><span class="readonly-value subtle">${formatInteger(row.itemsPerSheet)}</span></td>
-            <td><span class="readonly-value subtle">${formatInteger(row.a4Sheets)}</span></td>
+            <td><span class="readonly-value subtle">${formatInteger(row.a4Sheets)}${usesHeavyCoucheSheet(row.paperType) && (row.size === "A3" || usesCustomColorPrintSize(row.size)) ? `<br><small>${escapeHtml(HEAVY_COUCHE_SHEET_LABEL)}</small>` : ""}</span></td>
             <td><span class="readonly-value subtle">${formatInteger(row.a4Impressions)}</span></td>
             <td><span class="readonly-value subtle">${formatCurrency(row.printTotal)}${row.backPrintTotal > 0 ? `<br><small>Corte: ${formatCurrency(row.specialCutPrintTotal)} | Verso: ${formatCurrency(row.backPrintTotal)}</small>` : ""}</span></td>
             <td>${createColorFinishPickerMarkup(row)}</td>

@@ -52,8 +52,8 @@ test("tamanho personalizado usa folha do material e não cobra corte comum", () 
     cutPriceOverride: 99,
     printMode: "Frente e verso",
   }).rows[0];
-  assert.equal(row.sheetSizeLabel, "A3");
-  assert.equal(row.itemsPerSheet, 8);
+  assert.equal(row.sheetSizeLabel, "305 x 457 mm (12 x 18 pol.)");
+  assert.equal(row.itemsPerSheet, 9);
   assert.equal(row.a4Sheets, 2);
   assert.equal(row.specialCutPrintTotal, 28);
   assert.equal(row.backPrintTotal, 17.6);

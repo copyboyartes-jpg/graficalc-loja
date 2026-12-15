@@ -185,7 +185,7 @@
             <div>
               <h2>Orçamento de apostilas e cardápios</h2>
               <p class="panel-copy">Cada linha representa uma apostila ou um cardápio plastificado. Os totais são recalculados na hora.</p>
-              <p class="helper-text">No miolo laser, escolha o papel para usar sua faixa de preço em Impressos coloridos. O Sulfite 75g mantém a tabela atual da apostila em A4. Em A3, vale a Tabela A3; jato de tinta não está disponível nesse tamanho. O acabamento Livreto usa automaticamente 2 páginas por folha em A3 e A4.</p>
+              <p class="helper-text">No miolo laser, escolha o papel para usar sua faixa de preço em Impressos coloridos. O Sulfite 75g mantém a tabela atual da apostila em A4. Em A3, vale a Tabela A3; para couche 250g e 300g, a folha física mede 305 x 457 mm (12 x 18 pol.). Jato de tinta não está disponível nesse tamanho. O acabamento Livreto usa automaticamente 2 páginas por folha em A3 e A4.</p>
               <p class="helper-text">Páginas por folha indica quantas páginas cabem em cada face impressa: em A4/A3 escolha 1, 2, 4 ou 6; em A5 são 2 por A4 e em A6 são 4 por A4, automaticamente. Frente e verso usa as duas faces; a encadernação considera as folhas após o corte.</p>
               <p class="helper-text"><strong>Para apostilas comuns, Tamanho é o formato final.</strong> A4 com 2 páginas por face continua sendo uma apostila A4: somente o miolo recebe duas páginas reduzidas em cada face, e a capa permanece A4. Para produzir uma apostila A5 cortada, selecione A5; nesse caso, duas capas A5 aproveitam uma face A4. <strong>Para Livreto, Tamanho indica a folha aberta antes da dobra:</strong> A3 produz A4 final; A4 produz A5 final.</p>
               <p class="helper-text">Cardápio plastificado: A4 ou A5, com encadernação espiral pela mesma tabela de preços do A4. Informe em Páginas os lados impressos de cada cardápio. O A5 aproveita 2 por impressão e 2 por Polaseal A4; escolha a plastificação de todas as folhas ou só das capas impressas.</p>
@@ -275,7 +275,7 @@
           <div class="panel-heading">
             <div>
               <h2>Orçamento de impressos coloridos</h2>
-              <p class="panel-copy">Se escolher A4 ou A3, o sistema calcula direto pela quantidade de impressões solicitadas e pode deixar largura, altura e sangria em branco. Essas três informações só entram no cálculo quando o tamanho for personalizado. A sangria é informada em milímetros e o sistema soma esse valor nos quatro lados antes de calcular o encaixe. Para ímã de geladeira personalizado, o encaixe usa uma folha A4. Corte especial em máquina fica em Acabamentos: o preço da tabela inclui impressão e corte de um lado. Nos papéis com tabela de impressão comum, frente e verso acrescenta a impressão do verso por essa tabela. O tamanho personalizado aproveita a folha A3 ou A4 indicada para o material.</p>
+              <p class="panel-copy">Se escolher A4 ou A3, o sistema calcula direto pela quantidade de impressões solicitadas e pode deixar largura, altura e sangria em branco. Essas três informações só entram no cálculo quando o tamanho for personalizado. A sangria é informada em milímetros e o sistema soma esse valor nos quatro lados antes de calcular o encaixe. Para ímã de geladeira personalizado, o encaixe usa uma folha A4. Corte especial em máquina fica em Acabamentos: o preço da tabela inclui impressão e corte de um lado. Nos papéis com tabela de impressão comum, frente e verso acrescenta a impressão do verso por essa tabela. Couche 250g e 300g usam folha de 305 x 457 mm (12 x 18 pol.) no lugar do A3, inclusive para encaixe personalizado; os outros papéis mantêm suas folhas cadastradas.</p>
             </div>
           </div>
 
@@ -289,7 +289,7 @@
               </select>
             </label>
           </div>
-          <p class="helper-text">Ao somar, as impressões do mesmo papel entram juntas na faixa de preço de A4 ou A3. O tamanho personalizado usa a tabela A4. Cada item mantém seu próprio acabamento, corte e desconto.</p>
+          <p class="helper-text">Ao somar, as impressões do mesmo papel entram juntas na faixa de preço de A4 ou A3. O tamanho personalizado em couche 250g ou 300g usa a tabela A3 e a folha de 305 x 457 mm; os demais seguem a tabela da folha usada. Cada item mantém seu próprio acabamento, corte e desconto.</p>
 
           <p class="helper-text status-note" id="color-feedback">
             O corte é sugerido automaticamente pela tabela, mas você pode substituir o valor em cada linha, se necessário.
@@ -1474,7 +1474,7 @@
       }
     })();
   </script>
-  <script src="./app.mjs?v=special-cut-duplex-20261215"></script>
+  <script src="./app.mjs?v=heavy-couche-12x18-20261215"></script>
 </body>
 </html>
 
