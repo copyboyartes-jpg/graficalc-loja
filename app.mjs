@@ -3546,7 +3546,7 @@ function getColorPrintSheetDefinition(size, config, paperType = "", specialCut =
       label: useA3 ? "A3" : isFridgeMagnet || specialSheet ? "A4" : "Tamanho personalizado",
       widthMm: useA3 ? A3_WIDTH_MM : isFridgeMagnet || specialSheet ? A4_WIDTH_MM : Number(customSheet.widthMm || 0),
       heightMm: useA3 ? A3_HEIGHT_MM : isFridgeMagnet || specialSheet ? A4_HEIGHT_MM : Number(customSheet.heightMm || 0),
-      pricingMap: config?.colorPrintPricing,
+      pricingMap: useA3 ? config?.colorPrintPricingA3 : config?.colorPrintPricing,
     };
   }
   return {
@@ -3575,7 +3575,7 @@ function getColorPrintDisplaySize(row) {
 }
 
 function getColorPrintQuoteDetail(row) {
-  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}${row.specialCut ? " | Corte especial em máquina" : ""}`;
+  return `${formatInteger(row.quantity)} unidades | ${getColorPrintDisplaySize(row)} | ${row.paperType} | ${row.printMode}${row.specialCut ? ` | Corte especial em máquina${row.printMode === "Frente e verso" ? " (verso pela tabela de impressão)" : ""}` : ""}`;
 }
 
 function normalizeColorPrintRowBySize(row) {
@@ -3588,7 +3588,7 @@ function normalizeColorPrintRowBySize(row) {
   if (row.specialCut && !specialPaper) row.specialCut = false;
   if (row.specialCut && row.size !== "Tamanho personalizado") row.size = specialPaper.size;
   if (row.specialCut) {
-    row.printMode = "Só frente";
+    if (SPECIAL_CUT_ONLY_PAPERS.includes(row.paperType)) row.printMode = "Só frente";
     row.cutPriceOverride = "";
   }
 
@@ -5141,7 +5141,9 @@ function calculateColorPrintWorkbook(state, config) {
     const printUnit = specialPaper
       ? lookupTier(specialTiers, a4Sheets)
       : lookupTier(pricingTiers, magnetPricing ? a4Sheets : a4Impressions) * (magnetPricing && sheet.key === "A3" ? 2 : 1);
-    const printTotal = (specialPaper ? a4Sheets : a4Impressions) * printUnit;
+    const specialCutPrintTotal = specialPaper ? a4Sheets * printUnit : 0;
+    const backPrintTotal = specialPaper && sides === 2 ? a4Sheets * lookupTier(pricingTiers, a4Sheets) : 0;
+    const printTotal = specialPaper ? specialCutPrintTotal + backPrintTotal : a4Impressions * printUnit;
     const estimatedCuts = predefinedSize ? 0 : estimateCuts(fit.cols, fit.rows);
     let suggestedCutPrice = 0;
 
@@ -5172,6 +5174,8 @@ function calculateColorPrintWorkbook(state, config) {
       a4Sheets,
       a4Impressions,
       printTotal,
+      specialCutPrintTotal,
+      backPrintTotal,
       suggestedCutPrice,
       finalCutPrice,
       colorExtrasTotal: colorExtras.total,
@@ -5190,11 +5194,15 @@ function calculateColorPrintWorkbook(state, config) {
   if (state.colorPrintCalcMode === "Somar mesmo papel") {
     const groupKey = (row) => JSON.stringify([row.paperType, row.specialCut ? "especial" : "comum", row.specialCut ? getSpecialCutPaper(row.paperType)?.size : row.size === "A3" ? "A3" : "A4"]);
     const groups = new Map();
+    const backGroups = new Map();
     for (const row of computedRows) {
       if (!row.active || row.a4Impressions <= 0) continue;
       const key = groupKey(row);
       const tierQuantity = row.specialCut || row.paperType === "Ímã de geladeira" ? row.a4Sheets : row.a4Impressions;
       groups.set(key, (groups.get(key) || 0) + tierQuantity);
+      if (row.specialCut && row.printMode === "Frente e verso") {
+        backGroups.set(key, (backGroups.get(key) || 0) + row.a4Sheets);
+      }
     }
     for (const row of computedRows) {
       if (!row.active || row.a4Impressions <= 0) continue;
@@ -5204,7 +5212,11 @@ function calculateColorPrintWorkbook(state, config) {
       const specialPaper = row.specialCut ? getSpecialCutPaper(row.paperType) : null;
       const tiers = specialPaper ? config.colorSpecialCutPricing?.[specialPaper.key] : magnetPricing ? config.colorPrintPricing[pricingKey] : sheet.pricingMap[pricingKey];
       const printUnit = lookupTier(tiers, groups.get(groupKey(row))) * (!specialPaper && magnetPricing && sheet.key === "A3" ? 2 : 1);
-      row.printTotal = (specialPaper ? row.a4Sheets : row.a4Impressions) * printUnit;
+      row.specialCutPrintTotal = specialPaper ? row.a4Sheets * printUnit : 0;
+      row.backPrintTotal = specialPaper && row.printMode === "Frente e verso"
+        ? row.a4Sheets * lookupTier(sheet.pricingMap[pricingKey], backGroups.get(groupKey(row)))
+        : 0;
+      row.printTotal = specialPaper ? row.specialCutPrintTotal + row.backPrintTotal : row.a4Impressions * printUnit;
       Object.assign(row, applyRowDiscount(row,
         row.printTotal + row.finalCutPrice + row.colorExtrasTotal + row.artCreationFee,
         toWholeNumber(row.quantity)));
@@ -6507,7 +6519,7 @@ function createConfigSectionsMarkup(config, viewMode = "basic", activeSection = 
     ),
     createConfigCardMarkup(
       "Impressão com corte especial em máquina",
-      "Preço completo por folha impressa e cortada. O corte comum não é cobrado novamente. Tabela para impressão só frente.",
+      "Preço por folha impressa e cortada. Nos papéis com tabela de impressão comum, o verso usa essa tabela. O corte comum não é cobrado novamente.",
       createSpecialCutConfigMarkup(config.colorSpecialCutPricing)
     ),
     createConfigCardMarkup(
@@ -9610,13 +9622,13 @@ async function initApp() {
             <td><input class="cell-input" name="widthMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.widthMm > 0 ? escapeHtml(row.widthMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="heightMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.heightMm > 0 ? escapeHtml(row.heightMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
             <td><input class="cell-input" name="bleedMm" type="number" min="0" step="0.1" value="${usesCustomSize && row.bleedMm > 0 ? escapeHtml(row.bleedMm) : ""}" placeholder="${usesCustomSize ? "0,0" : "não usado"}"${usesCustomSize ? "" : " disabled"}></td>
-            <td><select class="cell-select" name="printMode"${row.specialCut ? " disabled" : ""}>${buildOptions(OPTIONS.printModes, row.printMode)}</select></td>
+            <td><select class="cell-select" name="printMode"${row.specialCut && SPECIAL_CUT_ONLY_PAPERS.includes(row.paperType) ? " disabled" : ""}>${buildOptions(OPTIONS.printModes, row.printMode)}</select></td>
             <td><select class="cell-select" name="paperType">${buildOptions(OPTIONS.colorPaperTypes, row.paperType)}</select></td>
             <td><input class="cell-input" name="quantity" type="number" min="0" step="1" value="${row.quantity > 0 ? escapeHtml(row.quantity) : ""}"></td>
             <td><span class="readonly-value subtle">${formatInteger(row.itemsPerSheet)}</span></td>
             <td><span class="readonly-value subtle">${formatInteger(row.a4Sheets)}</span></td>
             <td><span class="readonly-value subtle">${formatInteger(row.a4Impressions)}</span></td>
-            <td><span class="readonly-value subtle">${formatCurrency(row.printTotal)}</span></td>
+            <td><span class="readonly-value subtle">${formatCurrency(row.printTotal)}${row.backPrintTotal > 0 ? `<br><small>Corte: ${formatCurrency(row.specialCutPrintTotal)} | Verso: ${formatCurrency(row.backPrintTotal)}</small>` : ""}</span></td>
             <td>${createColorFinishPickerMarkup(row)}</td>
             <td><select class="cell-select" name="laminationOption">${buildOptions(COLOR_EXTRA_OPTIONS.lamination, normalizeColorLaminationOption(row.laminationOption))}</select></td>
             <td>${row.size === "Tamanho personalizado" ? `<select class="cell-select" name="polasealSize">
@@ -10239,7 +10251,7 @@ async function initApp() {
           <input type="checkbox" value="special-cut"${row.specialCut ? " checked" : ""}${specialCutAvailable ? "" : " disabled"} data-color-finish-field="specialCut">
           <div class="finish-picker-option-body"><div class="finish-option-copy">
             <span class="finish-option-label">Corte especial em máquina</span>
-            <small>${specialCutAvailable ? `Impressão e corte pela tabela de ${escapeHtml(getSpecialCutPaper(row.paperType).size)}; somente frente.` : "Disponível para os papéis e adesivos da tabela de corte especial."}</small>
+            <small>${specialCutAvailable ? `Impressão e corte pela tabela de ${escapeHtml(getSpecialCutPaper(row.paperType).size)}.${SPECIAL_CUT_ONLY_PAPERS.includes(row.paperType) ? " Este adesivo ainda não tem preço para imprimir o verso." : " Frente e verso acrescenta a impressão comum do verso."}` : "Disponível para os papéis e adesivos da tabela de corte especial."}</small>
           </div></div>
         </label>
         <label class="finish-picker-option">

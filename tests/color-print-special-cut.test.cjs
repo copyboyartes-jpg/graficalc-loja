@@ -55,10 +55,26 @@ test("tamanho personalizado usa folha do material e não cobra corte comum", () 
   assert.equal(row.sheetSizeLabel, "A3");
   assert.equal(row.itemsPerSheet, 8);
   assert.equal(row.a4Sheets, 2);
-  assert.equal(row.printTotal, 28);
+  assert.equal(row.specialCutPrintTotal, 28);
+  assert.equal(row.backPrintTotal, 17.6);
+  assert.equal(row.printTotal, 45.6);
   assert.equal(row.finalCutPrice, 0);
-  assert.equal(row.printMode, "Só frente");
+  assert.equal(row.printMode, "Frente e verso");
   assert.match(app.getColorPrintQuoteDetail(row), /Corte especial em máquina/);
+  assert.match(app.getColorPrintQuoteDetail(row), /verso pela tabela de impressão/);
+});
+
+test("frente e verso cobra uma folha com corte e uma impressão comum do verso", () => {
+  const a3 = calculate("Couche 250g", 2, { printMode: "Frente e verso" }).rows[0];
+  assert.equal(a3.specialCutPrintTotal, 28);
+  assert.equal(a3.backPrintTotal, 17.6);
+  assert.equal(a3.printTotal, 45.6);
+
+  const a4 = calculate("Metalizado branco", 2, { printMode: "Frente e verso" }).rows[0];
+  assert.equal(a4.size, "A4");
+  assert.equal(a4.specialCutPrintTotal, 30);
+  assert.equal(a4.backPrintTotal, 19.8);
+  assert.equal(a4.printTotal, 49.8);
 });
 
 test("corte especial mantém a impressão comum intacta quando desligado", () => {
@@ -71,9 +87,10 @@ test("corte especial mantém a impressão comum intacta quando desligado", () =>
 });
 
 test("adesivos da tabela ativam corte especial e formato A3 ao serem escolhidos", () => {
-  const row = calculate("Adesivo papel", 1, { specialCut: false, size: "A4" }).rows[0];
+  const row = calculate("Adesivo papel", 1, { specialCut: false, size: "A4", printMode: "Frente e verso" }).rows[0];
   assert.equal(row.specialCut, true);
   assert.equal(row.size, "A3");
+  assert.equal(row.printMode, "Só frente");
   assert.equal(row.printTotal, 20);
 });
 
@@ -89,6 +106,34 @@ test("somar mesmo papel usa a faixa conjunta sem misturar impressão comum", () 
   result = app.calculateColorPrintWorkbook(state, app.createDefaultConfig());
   assert.equal(result.activeRows[0].printTotal, 72);
   assert.notEqual(result.activeRows[1].printTotal, 72);
+});
+
+test("ao somar mesmo papel, verso usa a faixa das folhas impressas no verso", () => {
+  const config = app.createDefaultConfig();
+  const state = app.createDefaultState();
+  state.colorPrintCalcMode = "Somar mesmo papel";
+  Object.assign(state.colorPrintItems[0], { description: "Duplex", paperType: "Couche 250g", size: "A3", quantity: 6, specialCut: true, printMode: "Frente e verso" });
+  Object.assign(state.colorPrintItems[1], { description: "Só frente", paperType: "Couche 250g", size: "A3", quantity: 6, specialCut: true });
+  const result = app.calculateColorPrintWorkbook(state, config);
+  assert.deepEqual(Array.from(result.activeRows, (row) => row.specialCutPrintTotal), [60, 60]);
+  assert.equal(result.activeRows[0].backPrintTotal, 6 * app.lookupTier(config.colorPrintPricingA3["250g"], 6));
+  assert.equal(result.activeRows[1].backPrintTotal, 0);
+
+  state.colorPrintItems[1].printMode = "Frente e verso";
+  const bothDuplex = app.calculateColorPrintWorkbook(state, config);
+  assert.deepEqual(Array.from(bothDuplex.activeRows, (row) => row.backPrintTotal), [
+    6 * app.lookupTier(config.colorPrintPricingA3["250g"], 12),
+    6 * app.lookupTier(config.colorPrintPricingA3["250g"], 12),
+  ]);
+});
+
+test("preço editado da impressão comum atualiza o verso", () => {
+  const config = app.createDefaultConfig();
+  config.colorPrintPricingA3["250g"][0].value = 12;
+  const row = calculate("Offset 240g", 1, { printMode: "Frente e verso" }, config).rows[0];
+  assert.equal(row.specialCutPrintTotal, 20);
+  assert.equal(row.backPrintTotal, 12);
+  assert.equal(row.printTotal, 32);
 });
 
 test("configuração antiga ganha a tabela e edição permanece no cálculo", () => {
