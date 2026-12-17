@@ -9495,6 +9495,11 @@ async function initApp() {
       employee: serviceOrderEmployeeQuery,
       status: serviceOrderStatusFilter,
     }, teamMembers);
+    const hasFilters = Boolean(serviceOrderSearchQuery.trim() || serviceOrderClientQuery.trim() || serviceOrderEmployeeQuery.trim() || serviceOrderStatusFilter !== "all");
+    document.getElementById("os-filter-summary").textContent = hasFilters
+      ? `Exibindo ${formatInteger(filteredOrders.length)} de ${formatInteger(state.serviceOrders.length)} O.S. com os filtros atuais.`
+      : `Exibindo todas as ${formatInteger(state.serviceOrders.length)} O.S.`;
+    document.getElementById("os-clear-filters").hidden = !hasFilters;
     serviceOrdersList.innerHTML = filteredOrders.length
       ? filteredOrders.map((order) => createServiceOrderMarkup(order, { employeeDraft: serviceOrderEmployeeDrafts.get(order.id) || order.assignedMemberId || teamMembers.find((member) => member.name === order.employeeName)?.id || "", selectedForPrint: selectedServiceOrderIds.has(order.id), teamMembers })).join("")
       : `<div class="empty-state"><strong>${state.serviceOrders.length ? "Nenhuma O.S. encontrada" : "Nenhuma O.S. gerada"}</strong><span>${state.serviceOrders.length ? "Ajuste os filtros ou a etapa selecionada." : "Aprove um orçamento, informe o funcionário responsável e clique em Gerar O.S."}</span></div>`;
@@ -10808,6 +10813,10 @@ async function initApp() {
 
   tabButtons.forEach((button) => {
     button.addEventListener("click", () => {
+      if (button.dataset.tabTarget === "os") {
+        clearServiceOrderFilters();
+        renderServiceOrdersTab();
+      }
       selectTab(button.dataset.tabTarget);
     });
   });
@@ -12462,6 +12471,21 @@ async function initApp() {
     historyStatusFilter = event.target.value;
     renderHistoryTab();
   });
+  function clearServiceOrderFilters() {
+    serviceOrderSearchQuery = "";
+    serviceOrderClientQuery = "";
+    serviceOrderEmployeeQuery = "";
+    serviceOrderStatusFilter = "all";
+    document.getElementById("os-search").value = "";
+    document.getElementById("os-client-filter").value = "";
+    document.getElementById("os-employee-filter").value = "";
+    document.getElementById("os-status-filter").value = "all";
+  }
+
+  document.getElementById("os-clear-filters").addEventListener("click", () => {
+    clearServiceOrderFilters();
+    renderServiceOrdersTab();
+  });
   document.getElementById("os-search").addEventListener("input", (event) => {
     serviceOrderSearchQuery = event.target.value;
     renderServiceOrdersTab();
@@ -12898,6 +12922,7 @@ async function initApp() {
       if (state.serviceOrders.some((entry) => entry.quoteId === item.id)) return;
       state.serviceOrders.unshift(order);
       serviceOrderCreationDrafts.delete(item.id);
+      clearServiceOrderFilters();
       persist();
       renderAll();
       selectTab("os");
@@ -12906,14 +12931,9 @@ async function initApp() {
     } else if (button.dataset.historyAction === "open-os") {
       const order = state.serviceOrders.find((entry) => entry.quoteId === item.id);
       if (!order) return;
+      clearServiceOrderFilters();
       serviceOrderSearchQuery = order.number;
       document.getElementById("os-search").value = order.number;
-      serviceOrderClientQuery = "";
-      document.getElementById("os-client-filter").value = "";
-      serviceOrderEmployeeQuery = "";
-      document.getElementById("os-employee-filter").value = "";
-      serviceOrderStatusFilter = "all";
-      document.getElementById("os-status-filter").value = "all";
       renderServiceOrdersTab();
       selectTab("os");
     } else if (button.dataset.historyAction === "load-full") {
