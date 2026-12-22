@@ -3149,3 +3149,9 @@ textarea {
 .corel-handoff { margin: 0 0 1rem; padding: 1rem; color: #202124; background: #fff7eb; border: 1px solid #e9b774; border-radius: .75rem; }
 .corel-handoff p { margin: .4rem 0 .75rem; }
 .corel-handoff-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.corel-review-list { display: grid; gap: .35rem; max-height: 17rem; overflow: auto; }
+.corel-review-list label { display: flex; align-items: flex-start; gap: .6rem; padding: .45rem .5rem; border: 1px solid #d9e0ea; border-radius: .45rem; }
+.corel-review-list:empty { display: none; }
+.corel-review .corel-handoff-buttons { flex-wrap: wrap; }
+.corel-review .corel-handoff-buttons button:disabled { opacity: .5; cursor: default; }

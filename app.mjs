@@ -1689,22 +1689,93 @@ function corelApplySpool(book, item) {
   return { target, added: result.added };
 }
 
-function corelFolderDb(action, root) {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open("copyboy-corel-folder-v2", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("folders");
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction("folders", action === "write" ? "readwrite" : "readonly");
-      const store = tx.objectStore("folders");
-      let request;
-      try { request = action === "write" ? store.put(root, "root") : store.get("root"); }
-      catch (error) { db.close(); reject(error); return; }
-      tx.oncomplete = () => { db.close(); resolve(request.result); };
-      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
-    };
-  });
+const COREL_REVIEW_TOKEN = "graficalc-corel-review-token-v3";
+function corelReviewCatalog(config) {
+  const rows=[];
+  const put=(tab,field,id,label=id,parent="")=>{
+    if ([id,label].some(x=>typeof x!=="string" || !x.length || x.length>120 || /[\u0000-\u001f\u007f]/.test(x))) return;
+    if (!rows.some(x=>x.tab===tab&&x.field===field&&x.id===id&&x.parent===parent)) rows.push({tab,field,id,label,parent});
+  };
+  for(const p of getM2Catalog(config)) put("m2","product",p.id,p.label);
+  for(const m of (config.m2Media || DEFAULT_M2_MEDIA)) put("m2","media",m.id,m.label);
+  for(const p of getLinearMeterCatalog(config)) {
+    put("metro-linear","product",p.id,p.label);
+    for(const m of p.variants||[]) put("metro-linear","media",m.id,m.label,p.id);
+  }
+  for(const m of OPTIONS.colorPaperTypes) put("impressos","media",m);
+  for(const m of OPTIONS.credentialMaterials) put("credenciais","media",m);
+  for(const [id,label] of Object.entries(RESIN_MATERIAL_LABELS)) put("resinados","media",id,label);
+  return rows;
+}
+function corelReviewJob(item,catalog) {
+  if (!item || !/^[a-f0-9]{32}$/.test(item.id || "")) throw new Error("Envio inválido.");
+  const parsed = parseCorelDrawHandoff("#corel?" + new URLSearchParams({
+    v:"1",tab:item.tab,w:item.w,h:item.h,q:item.q,id:item.id
+  }));
+  const get=(field,id,parent="")=>catalog.find(x=>x.tab===item.tab && x.field===field && x.id===id && x.parent===parent);
+  const hasProduct = ["m2","metro-linear"].includes(item.tab);
+  const product=get("product",item.product);
+  const parent=item.tab==="metro-linear"?item.product:"";
+  const hasMedia=catalog.some(x=>x.tab===item.tab&&x.field==="media"&&x.parent===parent);
+  const media=get("media",item.media,parent);
+  if ((hasProduct?!product:Boolean(item.product)) || (item.media?!media:(hasMedia&&item.tab!=="m2"))) {
+    throw new Error("Produto ou mídia não estão mais no catálogo. Reenvie a peça com a opção atual.");
+  }
+  return {...parsed, product, media};
+}
+function corelReviewHasDraft(state) {
+  const current=createQuoteHistorySnapshot(state);
+  const blank=createQuoteHistorySnapshot(mergeState(createDefaultState()));
+  delete current.company;
+  delete blank.company;
+  return Boolean(state.editingQuoteId) || JSON.stringify(current)!==JSON.stringify(blank);
+}
+function corelApplyReviewBatch(book,state,jobs,mode,config,newId) {
+  if (!["current","new"].includes(mode) || !jobs.length) throw new Error("Selecione as medidas antes de continuar.");
+  const next=deepClone(book);
+  const seen=new Set(next.reviewReceipts || []);
+  const items=jobs.filter(x=>!seen.has(x.id));
+  if (!items.length) return {next,added:0,ids:jobs.map(x=>x.id)};
+  // Validate every selection before touching the editor or writing the draft.
+  const parsed=items.map(item=>corelReviewJob(item,corelReviewCatalog(config)));
+  let target;
+  if (mode==="new") {
+    if (!COREL_ID.test(newId) || next.drafts.some(x=>x.id===newId)) throw new Error("Novo rascunho inválido.");
+    const fresh=createDefaultState();
+    fresh.company=deepClone(state.company);
+    target=corelDraftRecord(fresh,newId);
+    // Discard only the current local draft, never any saved quote or other draft.
+    next.drafts=next.drafts.filter(draft=>draft.id!==next.active);
+    next.active=newId;
+    next.drafts.push(target);
+  } else {
+    target=corelSaveDraftInBook(next,state);
+  }
+  const rebuilt=mergeState(target.snapshot);
+  let added=0;
+  for(const data of parsed) {
+    if(seen.has(data.id))continue;
+    const result=appendCorelDrawDraft(rebuilt,data);
+    if(result.added) {
+      const row=rebuilt[CORELDRAW_TABS[data.tab].list][result.index];
+      if(data.tab==="m2") {
+        row.productId=data.product.id;
+        row.description=getDefaultM2Description(row.productId);
+        row.mediaId=data.media?.id||"";
+        row.mediaLabel=data.media?.label||"";
+      } else if(data.tab==="metro-linear") {
+        row.productType=data.product.id;
+        row.variantType=data.media?.id||"";
+      } else if(data.tab==="impressos") row.paperType=data.media.id;
+      else row.materialType=data.media.id;
+      added++;
+    }
+    seen.add(data.id);
+  }
+  target.snapshot=createQuoteHistorySnapshot(rebuilt);
+  target.updatedAt=Date.now();
+  next.reviewReceipts=[...seen].slice(-2500);
+  return {next,added,ids:jobs.map(x=>x.id)};
 }
 
 function createDefaultState() {
@@ -8633,7 +8704,7 @@ async function initApp() {
   let corelBook = null;
   let corelEditorLocked = false;
   let corelBlocked = false;
-  const corelCanUseWorkspace = Boolean(window.navigator.locks && typeof window.showDirectoryPicker === "function");
+  const corelCanUseWorkspace = Boolean(window.navigator.locks);
   function corelBlockEditor(detail) {
     if (corelBlocked) return;
     corelBlocked = true;
@@ -13594,7 +13665,7 @@ async function initApp() {
     }
     if (!handoff && !error) return;
     if (corelBook) {
-      corelSay("Este link é da macro antiga. Use a macro de recebimento automático para escolher o rascunho certo.");
+      corelSay("Este link é da macro antiga. Use a nova macro para enviar à fila de aprovação.");
       return;
     }
     document.querySelector(".corel-legacy-handoff")?.remove();
@@ -13682,8 +13753,7 @@ async function initApp() {
     });
   }
 
-  let corelRoot, corelSpool, corelBusy = false, corelRail, corelSelector, corelNotice;
-  let corelPointerQueue = Promise.resolve();
+  let corelRail, corelSelector, corelNotice;
 
   function corelSay(text) {
     if (corelNotice) corelNotice.textContent = text;
@@ -13715,18 +13785,6 @@ async function initApp() {
     corelRenderRail();
   }
 
-  function corelPointToActive() {
-    const write = async () => {
-      if (!corelSpool || !corelBook) return;
-      const file = await corelSpool.getFileHandle("ativo.txt", { create: true });
-      const output = await file.createWritable();
-      await output.write(corelBook.active);
-      await output.close();
-    };
-    corelPointerQueue = corelPointerQueue.catch(() => {}).then(write);
-    return corelPointerQueue;
-  }
-
   function corelChooseDraft(id, source = null, historyId = "") {
     if (!corelBook) return false;
     try {
@@ -13747,63 +13805,12 @@ async function initApp() {
       corelWriteBook(next);
       corelShowActive();
       renderAll();
-      void corelPointToActive().catch(() => corelSay("Destino não atualizado. Reconecte antes de enviar pelo Corel."));
       return true;
     } catch (error) {
       corelSay(error.message || "Não foi possível salvar antes de trocar de orçamento.");
       corelRenderRail();
       return false;
     }
-  }
-
-  async function corelReadInbox() {
-    // Do not re-render under the cursor while the operator is typing or opening a select.
-    if (corelBusy || !corelSpool || !corelBook || (document.hasFocus() && isUserEditing()) || pointerIsDown) return;
-    corelBusy = true;
-    try {
-      const dir = corelSpool;
-      const entries = [];
-      for await (const [name, handle] of dir.entries()) {
-        if (entries.length >= 300) break;
-        if (!/^envio-[a-f0-9]{32}\.txt$/.test(name) || handle.kind !== "file") continue;
-        try {
-          const file = await handle.getFile();
-          if (file.size > 600) continue;
-          entries.push({ name, time: file.lastModified, item: corelParseSpool(name, await file.text()) });
-        } catch { /* Leave an unreadable or incomplete file untouched. */ }
-      }
-      if ((document.hasFocus() && isUserEditing()) || pointerIsDown || dir !== corelSpool || !entries.length) return;
-      // Process creations before follow-up sends to a not-yet-visible destination.
-      entries.sort((a, b) => (a.item.mode === b.item.mode ? a.time - b.time : a.item.mode === "new" ? -1 : 1));
-      const next = deepClone(corelBook);
-      const previousActive = next.active;
-      corelSaveDraftInBook(next, state);
-      const removable = [];
-      let activeChanged = false, added = 0;
-      const labels = new Set();
-      for (const entry of entries) {
-        const result = corelApplySpool(next, entry.item);
-        if (!result) continue;
-        removable.push(entry.name);
-        if (result.added) {
-          added++;
-          activeChanged ||= result.target.id === next.active || next.active !== previousActive;
-          labels.add(corelDraftLabel(result.target));
-        }
-      }
-      if (!removable.length) { corelSay("Há envios aguardando um rascunho válido. Nenhum foi redirecionado."); return; }
-      corelWriteBook(next);
-      if (activeChanged || next.active !== previousActive) {
-        corelShowActive();
-        renderAll();
-      }
-      // A new-quote file is retained until the current pointer reflects the chosen quote.
-      await corelPointToActive();
-      for (const name of removable) await dir.removeEntry(name).catch(() => {});
-      if (added) corelSay(`${added} peça(s) recebida(s) em ${[...labels].join(", ")}.`);
-    } catch {
-      corelSay("Fila pausada. Os envios pendentes foram preservados. Confira o espaço ou reconecte a pasta.");
-    } finally { corelBusy = false; }
   }
 
   async function corelInitBook() {
@@ -13821,86 +13828,166 @@ async function initApp() {
     return true;
   }
 
-  async function corelUseRoot(root) {
-    if (root.name.toLowerCase() !== "graficalc-corel") throw new Error("Selecione somente a pasta GrafiCalc-Corel criada pela macro.");
-    if (!await corelInitBook()) return;
-    corelRoot = root;
-    corelSpool = await root.getDirectoryHandle(`graficalc-${corelBook.workspace}`, { create: true });
-    await corelPointToActive();
-    try { await corelFolderDb("write", root); } catch { /* Reconnection will be available manually. */ }
-    corelRenderRail();
-    corelSay(`Pasta conectada. Código desta estação: ${corelBook.workspace}`);
-    void corelReadInbox();
+  let corelReviewToken = localStorage.getItem(COREL_REVIEW_TOKEN) || "";
+  let corelReviewItems = [], corelReviewBusy = false, corelReviewRender, corelLastCatalog = "";
+  const corelReviewChosen = new Set();
+
+  async function corelReviewRequest(action,data={},token=corelReviewToken) {
+    const response=await fetch("/api/corel-inbox",{
+      method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},
+      body:JSON.stringify({action,...data}),cache:"no-store",signal:AbortSignal.timeout(12000),
+    });
+    const payload=await response.json().catch(()=>({}));
+    if (!response.ok) throw Object.assign(new Error(payload.error || "A fila está indisponível."),{status:response.status});
+    return payload;
   }
 
-  function setupCorelWorkspace() {
+  async function corelFetchReviews() {
+    if (!corelReviewToken || corelReviewBusy || document.hidden) return;
+    corelReviewBusy=true;
+    try {
+      const catalog=corelReviewCatalog(config), wire=JSON.stringify(catalog);
+      if(wire!==corelLastCatalog && sharedBootstrapComplete) {
+        await corelReviewRequest("sync-catalog",{catalog});
+        corelLastCatalog=wire;
+      }
+      const {items}=await corelReviewRequest("list");
+      const local=new Set(corelBook?.reviewReceipts || []);
+      const retry=items.filter(x=>local.has(x.id)).map(x=>x.id);
+      corelReviewItems=items.filter(x=>!local.has(x.id));
+      for (const id of corelReviewChosen) if (!corelReviewItems.some(x=>x.id===id)) corelReviewChosen.delete(id);
+      corelReviewRender?.();
+      if(retry.length) await corelReviewRequest("ack",{ids:retry});
+    } catch(error) {
+      corelSay(error.status===401?"Código do Corel revogado. Gere outro para esta estação.":"Não consegui atualizar a fila. O orçamento não foi alterado.");
+    } finally {corelReviewBusy=false;}
+  }
+
+  async function corelAcceptReviews(mode) {
+    if(corelReviewBusy) return;
+    const items=corelReviewItems.filter(x=>corelReviewChosen.has(x.id));
+    if(!items.length) {corelSay("Selecione as medidas que quer aplicar."); return;}
+    corelReviewBusy=true;
+    try {
+      if(!await corelInitBook()) return;
+      if(mode==="new" && corelReviewHasDraft(state)) {
+        const accepted=await confirmAppAction({
+          kicker:"Novo orçamento",
+          title:"Excluir o rascunho atual?",
+          message:`O rascunho de ${state.client.name || "cliente sem nome"} e seus itens serão descartados. As ${items.length} medida(s) selecionada(s) entrarão no novo orçamento. Nada já salvo no histórico será excluído.`,
+          confirmLabel:"Descartar rascunho e abrir novo",danger:true,
+        });
+        if(!accepted)return;
+      }
+      const result=corelApplyReviewBatch(corelBook,state,items,mode,config,mode==="new"?corelNewId():"");
+      corelWriteBook(result.next);
+      // Durable local commit first. A network timeout cannot cause a second import on retry.
+      const handled=new Set(result.ids);
+      corelReviewItems=corelReviewItems.filter(x=>!handled.has(x.id));
+      for(const id of handled) corelReviewChosen.delete(id);
+      corelShowActive();
+      renderAll();
+      if(items.every(x=>x.tab===items[0].tab)) selectTab(items[0].tab);
+      corelReviewRender?.();
+      corelSay(`${result.added} peça(s) aplicada(s) ao ${mode==="new"?"novo orçamento":"orçamento atual"}.`);
+      try {await corelReviewRequest("ack",{ids:result.ids});} catch { /* Retry on the next refresh. */ }
+    } catch(error) {
+      corelSay(error.message || "Não foi possível aplicar. As medidas continuam pendentes.");
+    } finally { corelReviewBusy=false; }
+  }
+
+  function setupCorelReview() {
+    if (!navigator.locks) return;
     const mount = document.querySelector(".tab-panel")?.parentElement;
-    if (!mount || !navigator.locks || typeof window.showDirectoryPicker !== "function") return;
-    corelRail = document.createElement("section");
-    corelRail.className = "corel-handoff";
-    corelRail.setAttribute("aria-label", "Rascunhos e recebimento do Corel");
-    const caption = document.createElement("strong");
-    caption.textContent = "Rascunhos e CorelDRAW";
-    const row = document.createElement("div");
-    row.className = "corel-handoff-buttons";
-    const button = (label, callback) => {
-      const el = document.createElement("button");
-      el.className = "button";
-      el.type = "button";
-      el.textContent = label;
-      el.addEventListener("click", callback);
-      return el;
+    if (!mount) return;
+    corelRail=document.createElement("section");
+    corelRail.className="corel-handoff corel-review";
+    corelRail.setAttribute("aria-label","Medidas do Corel pendentes");
+    corelNotice=document.createElement("p");
+    corelNotice.setAttribute("role","status");
+    const title=document.createElement("strong"), list=document.createElement("div"), actions=document.createElement("div");
+    list.className="corel-review-list";
+    actions.className="corel-handoff-buttons";
+    const btn=(name,run,primary=false)=>{
+      const b=document.createElement("button");
+      b.type="button";b.className=primary?"button button-primary":"button";b.textContent=name;
+      b.addEventListener("click",run);return b;
     };
-    corelSelector = document.createElement("select");
-    corelSelector.setAttribute("aria-label", "Rascunho ativo");
-    corelSelector.addEventListener("change", () => corelChooseDraft(corelSelector.value));
-    corelNotice = document.createElement("p");
-    corelNotice.setAttribute("role", "status");
-    row.append(
-      button("Conectar pasta do Corel", async () => {
+    const current=btn("Aplicar ao orçamento atual",()=>void corelAcceptReviews("current"),true);
+    const start=btn("Descartar rascunho e abrir novo",()=>void corelAcceptReviews("new"));
+    const all=btn("Selecionar todas",()=>{
+      const cat=corelReviewCatalog(config);
+      for(const item of corelReviewItems) {try {corelReviewJob(item,cat);corelReviewChosen.add(item.id);}catch{}}
+      corelReviewRender(true);
+    });
+    const renew=btn("Configurar Corel (uma vez)", ()=>{
+      const form=document.createElement("dialog");
+      form.setAttribute("aria-label","Configurar Corel");
+      const note=document.createElement("p");
+      note.textContent="Use a senha das configurações para gerar um código desta estação. Cole o código no Corel apenas no primeiro envio. Nenhuma pasta é necessária.";
+      const pw=document.createElement("input");
+      pw.type="password";pw.autocomplete="current-password";pw.setAttribute("aria-label","Senha das configurações");
+      const create=btn("Gerar código",async()=>{
+        if(corelReviewToken && !window.confirm("Substituir a configuração deste navegador? As pendências da caixa anterior não serão transferidas."))return;
+        if(!pw.value)return;
+        create.disabled=true;
         try {
-          const root = corelRoot
-            ? (await corelRoot.requestPermission({ mode: "readwrite" }) === "granted" ? corelRoot : null)
-            : await window.showDirectoryPicker({ id: "graficalc-corel", mode: "readwrite", startIn: "documents" });
-          if (root) await corelUseRoot(root);
-          else corelSay("Permissão não concedida. Os arquivos continuam na fila.");
-        } catch (error) {
-          if (error.name !== "AbortError") corelSay(error.message || "Não foi possível conectar a pasta.");
-        }
-      }),
-      button("Novo orçamento", async () => {
+          const {readToken,sendToken}=await corelReviewRequest("register",{password:pw.value,catalog:corelReviewCatalog(config)},"");
+          pw.value="";
+          localStorage.setItem(COREL_REVIEW_TOKEN,readToken);
+          corelReviewToken=readToken;
+          corelLastCatalog="";
+          corelReviewItems=[];
+          corelReviewChosen.clear();
+          const out=document.createElement("input");
+          out.readOnly=true;out.value=sendToken;out.setAttribute("aria-label","Código para colar no Corel");
+          note.textContent="Copie o código abaixo e cole no Corel. Ele só permite enviar medidas, não ver seus orçamentos.";
+          form.replaceChildren(note,out,btn("Copiar código",async()=>{try{await navigator.clipboard.writeText(sendToken);note.textContent="Copiado. Cole no Corel no primeiro envio.";}catch{out.select();}}),btn("Fechar",()=>form.close()));
+          out.select();
+          void corelFetchReviews();
+        } catch(error) {note.textContent=error.message;} finally {create.disabled=false;}
+      },true);
+      form.addEventListener("close",()=>{pw.value="";form.remove();});
+      form.append(note,pw,create,btn("Cancelar",()=>form.close()));
+      document.body.append(form);form.showModal();pw.focus();
+    });
+    corelSelector=document.createElement("select");
+    corelSelector.setAttribute("aria-label","Rascunho ativo");
+    corelSelector.addEventListener("change",()=>corelChooseDraft(corelSelector.value));
+    const count=()=>{
+      current.disabled=start.disabled=!corelReviewChosen.size;
+      current.textContent=`Aplicar ao atual (${corelReviewChosen.size})`;
+    };
+    corelReviewRender=(force=false)=>{
+      const catalog=corelReviewCatalog(config);
+      const key=JSON.stringify(corelReviewItems.map(x=>[x.id,x.product,x.media]));
+      title.textContent=`Medidas do Corel · ${corelReviewItems.length} pendente(s)`;
+      renew.textContent=corelReviewToken?"Configuração do Corel":"Configurar Corel (uma vez)";
+      corelSelector.hidden=!corelBook || corelBook.drafts.length<2;
+      if(!force&&list.dataset.rendered===key) {count();return;}
+      list.dataset.rendered=key;
+      list.replaceChildren();
+      for(const item of corelReviewItems) {
+        const line=document.createElement("label"), mark=document.createElement("input"), detail=document.createElement("span");
+        mark.type="checkbox";mark.checked=corelReviewChosen.has(item.id);
+        const label=CORELDRAW_TABS[item.tab]?.label||"Item do Corel";
         try {
-          if (!await corelInitBook()) return;
-        } catch {
-          corelSay("Não foi possível salvar o primeiro rascunho.");
-          return;
-        }
-        if (corelChooseDraft(null)) corelSay("Novo orçamento aberto. O anterior ficou salvo nos rascunhos.");
-      }),
-      corelSelector,
-      button("Copiar código da estação", async () => {
-        if (!corelBook || !corelSpool) { corelSay("Conecte a pasta primeiro."); return; }
-        try {
-          await navigator.clipboard.writeText(corelBook.workspace);
-          corelSay("Código copiado. Cole na opção VincularEstaEstacao, no Corel.");
-        } catch {
-          corelSay(`Código desta estação: ${corelBook.workspace}`);
-        }
-      }),
-    );
-    corelRail.append(caption, row, corelNotice);
-    mount.before(corelRail);
-    corelRenderRail();
-    corelSay(corelBook ? "Rascunhos salvos neste navegador." : "Conecte a pasta GrafiCalc-Corel para receber sem abrir novas abas.");
-    void corelFolderDb("read").then(async (root) => {
-      if (!root || !corelBook) return;
-      corelRoot = root;
-      if (await root.queryPermission({ mode: "readwrite" }) === "granted") await corelUseRoot(root);
-      else corelSay("Autorize novamente a pasta. Os envios já feitos ficam aguardando.");
-    }).catch(() => corelSay("Reconecte a pasta para retomar os envios."));
-    window.setInterval(() => void corelReadInbox(), 2000);
-    window.addEventListener("focus", () => void corelReadInbox());
-    document.addEventListener("focusout", () => window.setTimeout(() => void corelReadInbox(), 0));
+          const row=corelReviewJob(item,catalog);
+          const pt=new Intl.NumberFormat("pt-BR",{maximumFractionDigits:3});
+          detail.textContent=[label,`${pt.format(row.widthMm/10)} × ${pt.format(row.heightMm/10)} cm · ${pt.format(row.quantity)} un.`,row.product?.label,row.media?.label].filter(Boolean).join(" · ");
+        } catch(error) {detail.textContent=`${label} · ${error.message}`;mark.disabled=true;}
+        mark.addEventListener("change",()=>{if(mark.checked)corelReviewChosen.add(item.id);else corelReviewChosen.delete(item.id);count();});
+        line.append(mark,detail);list.append(line);
+      }
+      count();
+    };
+    actions.append(all,current,start,corelSelector,renew);
+    corelRail.append(title,list,actions,corelNotice);
+    mount.before(corelRail);corelRenderRail();corelReviewRender(true);
+    if(!corelReviewToken)corelSay("Configure na primeira vez. Depois, o Corel envia direto, sem abrir abas e sem alterar o rascunho.");
+    window.setInterval(()=>void corelFetchReviews(),8000);
+    window.addEventListener("focus",()=>void corelFetchReviews());
+    void corelFetchReviews();
   }
 
   const refreshCredentialRowsFromBrowserRestore = () => {
@@ -13909,7 +13996,7 @@ async function initApp() {
   };
 
   renderAll();
-  setupCorelWorkspace();
+  setupCorelReview();
   setupCorelDrawHandoff();
   window.addEventListener("hashchange", setupCorelDrawHandoff);
   window.addEventListener("storage", (event) => {

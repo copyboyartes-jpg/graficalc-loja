@@ -1,0 +1,83 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {readFileSync}=require("node:fs");
+const vm=require("node:vm");
+const {randomUUID}=require("node:crypto");
+const {createCorelApi}=require("../server/corel-inbox.js");
+const clone=structuredClone;
+const box = {window:{BLOCK_CATALOG:[]},document:{},URLSearchParams,Intl,crypto:{randomUUID}};
+vm.createContext(box);
+vm.runInContext(readFileSync(require("node:path").join(__dirname,"..","app.mjs"),"utf8")
+  .split('if (typeof window !== "undefined" && typeof document !== "undefined")')[0],box);
+const cfg=box.createDefaultConfig();
+const catalog=clone(box.corelReviewCatalog(cfg));
+const makeId=n=>n.toString(16).padStart(32,"0");
+const paper=catalog.find(x=>x.tab==="impressos"&&x.field==="media");
+const job=(n)=>({id:makeId(n),tab:"impressos",w:"90",h:"50",q:25,product:"",media:paper.id});
+function memory(){
+  const db=new Map();
+  return {read:async k=>clone(db.get(k)),create:async row=>db.set(row.id,clone(row)),compare:async(row,change)=>{
+    if (db.get(row.id).revision!==row.revision) return false;
+    db.set(row.id,clone({...row,...change,revision:row.revision+1}));return true;
+  }};
+}
+test("caixas isoladas, somente envio pelo Corel, nenhum envio perdido em paralelo",async()=>{
+  const run=createCorelApi({db:memory(),password:"senha-de-teste"});
+  await assert.rejects(run({action:"register",password:"errada",catalog}), {status:401});
+  const a=await run({action:"register",password:"senha-de-teste",catalog});
+  const b=await run({action:"register",password:"senha-de-teste",catalog});
+  const send=(item,token=a.sendToken)=>run({action:"append",item},token);
+  await assert.rejects(run({action:"list"},a.sendToken),{status:401});
+  await assert.rejects(send(job(10),a.readToken),{status:401});
+  await assert.rejects(send({...job(10),media:"inexistente"}),{status:422});
+  await assert.rejects(send({...job(10),name:"arquivo de cliente"}),{status:400});
+  await Promise.all([send(job(11)),send(job(12)),send(job(13))]);
+  assert.equal((await run({action:"list"},b.readToken)).items.length,0);
+  assert.deepEqual((await run({action:"list"},a.readToken)).items.map(x=>x.id).sort(),[11,12,13].map(makeId));
+  await run({action:"ack",ids:[makeId(12)]},a.readToken);
+  assert.equal((await send(job(12))).duplicate,true);
+  assert.equal((await run({action:"list"},a.readToken)).items.length,2);
+  const updated=catalog.filter(x=>x.id!==paper.id);
+  await run({action:"sync-catalog",catalog:updated},a.readToken);
+  await assert.rejects(send(job(14)),{status:422});
+  await assert.rejects(run({action:"revoke"},a.sendToken),{status:401});
+  await run({action:"revoke"},a.readToken);
+  await assert.rejects(send(job(15)),{status:401});
+});
+test("aprovar no atual preserva cliente; descartar abre outro e só remove o rascunho atual",()=>{
+  const state=box.createDefaultState();
+  state.client.name="Cliente A";
+  state.quoteNotes="Não editar ao receber";
+  state.editingQuoteId="historico-a";
+  state.quoteHistory=[{id:"historico-a"}];
+  const a=makeId(1), b=makeId(2), c=makeId(3);
+  const book={version:2,workspace:makeId(8),active:a,drafts:[box.corelDraftRecord(state,a),box.corelDraftRecord(state,b)]};
+  const j=job(20);
+  const result=box.corelApplyReviewBatch(book,state,[j],"current",cfg,"");
+  const updated=result.next.drafts.find(x=>x.id===a);
+  assert.equal(updated.snapshot.client.name,"Cliente A");
+  assert.equal(updated.snapshot.colorPrintItems.at(-1).paperType,paper.id);
+  assert.equal(updated.snapshot.colorPrintItems.at(-1).widthMm,9);
+  assert.equal(book.drafts[0].snapshot.colorPrintItems.length,2);
+  assert.equal(state.quoteNotes,"Não editar ao receber");
+  const next=box.corelApplyReviewBatch(result.next,state,[job(21)],"new",cfg,c).next;
+  assert.equal(next.active,c);
+  assert.equal(next.drafts.some(x=>x.id===a),false);
+  assert.equal(next.drafts.find(x=>x.id===b).snapshot.client.name,"Cliente A");
+  assert.equal(next.drafts.find(x=>x.id===c).snapshot.client.name,"");
+  assert.equal(state.quoteHistory[0].id,"historico-a");
+  assert.equal(box.corelApplyReviewBatch(next,state,[job(21)],"current",cfg,"").added,0);
+});
+test("m² encaminha produto e mídia reais, e mídia removida não permite descartar o rascunho",()=>{
+  const p=catalog.find(x=>x.tab==="m2"&&x.field==="product");
+  const m=catalog.find(x=>x.tab==="m2"&&x.field==="media");
+  const j={...job(25),tab:"m2",product:p.id,media:m.id};
+  const state=box.createDefaultState();state.client.name="Preservar";
+  const b={active:makeId(1),drafts:[box.corelDraftRecord(state,makeId(1))]};
+  const result=box.corelApplyReviewBatch(b,state,[j],"current",cfg,"");
+  const row=result.next.drafts[0].snapshot.m2Items.at(-1);
+  assert.equal(row.productId,p.id);
+  assert.equal(row.mediaId,m.id);
+  assert.throws(()=>box.corelApplyReviewBatch(b,state,[{...j,media:"inexistente"}],"new",cfg,makeId(5)));
+  assert.equal(b.drafts[0].snapshot.client.name,"Preservar");
+});
