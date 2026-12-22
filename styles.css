@@ -3145,3 +3145,7 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+.corel-handoff { margin: 0 0 1rem; padding: 1rem; color: #202124; background: #fff7eb; border: 1px solid #e9b774; border-radius: .75rem; }
+.corel-handoff p { margin: .4rem 0 .75rem; }
+.corel-handoff-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }

@@ -1565,6 +1565,61 @@ function getM2RowDescription(row) {
   return (row.description || "").trim() || getDefaultM2Description(row.productId) || row.productLabel || "";
 }
 
+const CORELDRAW_TABS = Object.freeze({
+  "m2": { label: "Cálculo de m²", list: "m2Items", rowAttr: "m2", factory: createDefaultM2Row },
+  "metro-linear": { label: "Metro linear", list: "linearMeterItems", rowAttr: "linear-meter", factory: createDefaultLinearMeterRow },
+  "impressos": { label: "Impressos coloridos", list: "colorPrintItems", rowAttr: "color", factory: createDefaultColorPrintRow },
+  "credenciais": { label: "Credenciais", list: "credentialItems", rowAttr: "credential", factory: createDefaultCredentialRow },
+  "resinados": { label: "Resinados", list: "resinItems", rowAttr: "resin", factory: createDefaultResinRow },
+});
+
+function parseCorelDrawHandoff(hash) {
+  const prefix = "#corel?";
+  if (typeof hash !== "string" || !hash.startsWith(prefix)) return null;
+  if (hash.length > 240) throw new Error("Link do CorelDRAW inválido.");
+  const query = new URLSearchParams(hash.slice(prefix.length));
+  const fields = ["v", "tab", "w", "h", "q", "id"];
+  if (Array.from(query.keys()).length !== fields.length || fields.some((field) => query.getAll(field).length !== 1)) {
+    throw new Error("Link do CorelDRAW incompleto. Envie a arte de novo.");
+  }
+  const tab = query.get("tab");
+  const id = query.get("id");
+  if (query.get("v") !== "1" || !Object.hasOwn(CORELDRAW_TABS, tab) || !/^[a-f0-9]{32}$/i.test(id)) {
+    throw new Error("Esta importação do CorelDRAW não é compatível.");
+  }
+  const measure = (key) => {
+    const raw = query.get(key);
+    const value = Number(raw);
+    if (!/^[0-9]{1,6}(?:\.[0-9]{1,2})?$/.test(raw) || value < 0.01 || value > 100000) {
+      throw new Error("Confira as medidas da arte no CorelDRAW e envie novamente.");
+    }
+    return value;
+  };
+  const rawQuantity = query.get("q");
+  if (!/^[1-9][0-9]{0,5}$/.test(rawQuantity)) throw new Error("A quantidade precisa ser um inteiro entre 1 e 999.999.");
+  return { tab, id: id.toLowerCase(), widthMm: measure("w"), heightMm: measure("h"), quantity: Number(rawQuantity) };
+}
+
+function appendCorelDrawDraft(state, data) {
+  const { list, factory, rowAttr } = CORELDRAW_TABS[data.tab];
+  const rows = state[list];
+  const id = `corel-${data.id}`;
+  const existing = rows.findIndex((row) => row.id === id);
+  if (existing !== -1) return { index: existing, rowAttr, added: false };
+  const widthCm = Math.round(data.widthMm * 100) / 1000;
+  const heightCm = Math.round(data.heightMm * 100) / 1000;
+  // "widthMm" in Color and m² is a historical property name: it stores the UI unit (cm here).
+  const geometry = {
+    "m2": { measureUnit: "cm", widthMm: widthCm, heightMm: heightCm },
+    "impressos": { size: "Tamanho personalizado", widthMm: widthCm, heightMm: heightCm },
+    "metro-linear": { widthCm, heightCm, linearMeters: 0 },
+    "credenciais": { widthCm: String(widthCm), heightCm: String(heightCm), quantity: String(data.quantity) },
+    "resinados": { widthMm: data.widthMm, heightMm: data.heightMm },
+  }[data.tab];
+  rows.push({ ...factory(rows.length), id, quantity: data.quantity, ...geometry });
+  return { index: rows.length - 1, rowAttr, added: true };
+}
+
 function createDefaultState() {
   return {
     budgetRowsVersion: 4,
@@ -2946,6 +3001,7 @@ function mergeState(candidate) {
     };
   }
 
+  state.corelDraftRevision = typeof candidate.corelDraftRevision === "string" ? candidate.corelDraftRevision : "";
   compactBudgetRows(state, candidate.budgetRowsVersion !== 4);
   return state;
 }
@@ -8488,6 +8544,8 @@ function labelBudgetCardFields(root = document) {
 
 async function initApp() {
   const state = loadFromStorage(STORAGE_KEYS.state, mergeState);
+  let corelRevisionSeen = state.corelDraftRevision || "";
+  let draftReloadDialog;
   const config = loadFromStorage(STORAGE_KEYS.config, mergeConfig);
   let configViewMode = loadConfigViewMode();
   let activeConfigSection = loadConfigSection();
@@ -8796,9 +8854,43 @@ async function initApp() {
     window.print();
   }
 
+  function corelDraftRevision(raw) {
+    if (!raw) return "";
+    try {
+      return JSON.parse(raw)?.corelDraftRevision || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function showNewDraftInAnotherTab() {
+    if (draftReloadDialog?.open) return;
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", "Rascunho atualizado");
+    const detail = document.createElement("p");
+    detail.textContent = "Uma peça do CorelDRAW foi adicionada ao rascunho em outra aba. Recarregue esta aba antes de editar.";
+    const reload = document.createElement("button");
+    reload.type = "button";
+    reload.className = "button button-primary";
+    reload.textContent = "Recarregar rascunho";
+    reload.addEventListener("click", () => window.location.reload());
+    dialog.addEventListener("cancel", (event) => event.preventDefault());
+    dialog.append(detail, reload);
+    document.body.append(dialog);
+    draftReloadDialog = dialog;
+    dialog.showModal();
+  }
+
   function persistLocalOnly() {
+    const savedCorelRevision = corelDraftRevision(localStorage.getItem(STORAGE_KEYS.state));
+    if (savedCorelRevision && savedCorelRevision !== corelRevisionSeen) {
+      showNewDraftInAnotherTab();
+      return false;
+    }
+    state.corelDraftRevision = corelRevisionSeen;
     saveToStorage(STORAGE_KEYS.state, state);
     saveToStorage(STORAGE_KEYS.config, config);
+    return true;
   }
 
   function createSharedStateSnapshot() {
@@ -9089,7 +9181,7 @@ async function initApp() {
   }
 
   function persist() {
-    persistLocalOnly();
+    if (!persistLocalOnly()) return;
     queueSharedSave(false);
   }
 
@@ -13328,12 +13420,114 @@ async function initApp() {
     }
   });
 
+  function setupCorelDrawHandoff() {
+    const originalHash = window.location.hash;
+    let handoff;
+    let error;
+    try {
+      handoff = parseCorelDrawHandoff(originalHash);
+    } catch (err) {
+      error = err.message;
+    }
+    if (!handoff && !error) return;
+    document.querySelector(".corel-handoff")?.remove();
+
+    const banner = document.createElement("section");
+    banner.className = "corel-handoff";
+    banner.setAttribute("aria-label", "Importação do CorelDRAW");
+    const title = document.createElement("strong");
+    const feedback = document.createElement("p");
+    feedback.setAttribute("role", "status");
+    const row = document.createElement("div");
+    row.className = "corel-handoff-buttons";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "button";
+    cancel.textContent = "Descartar";
+    banner.append(title, feedback, row);
+    row.append(cancel);
+    const mount = document.querySelector(".tab-panel")?.parentElement;
+    if (!mount) return;
+    mount.before(banner);
+
+    const clearFragment = () => {
+      if (window.location.hash === originalHash) {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      }
+    };
+    cancel.addEventListener("click", () => { clearFragment(); banner.remove(); });
+
+    if (error) {
+      title.textContent = "Não foi possível ler o envio do CorelDRAW";
+      feedback.textContent = error;
+      return;
+    }
+
+    selectTab(handoff.tab);
+    const tabLabel = CORELDRAW_TABS[handoff.tab].label;
+    const measure = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
+    const dimensions = `${measure.format(handoff.widthMm / 10)} × ${measure.format(handoff.heightMm / 10)} cm`;
+    title.textContent = `CorelDRAW → ${tabLabel}`;
+    feedback.textContent = `${dimensions} · ${measure.format(handoff.quantity)} un. Revise o produto e o acabamento na aba depois de adicionar.`;
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "button button-primary";
+    add.textContent = "Adicionar ao rascunho";
+    row.prepend(add);
+
+    add.addEventListener("click", async () => {
+      add.disabled = true;
+      cancel.disabled = true;
+      try {
+        const commit = () => {
+          // Another tab may have edited the draft after this tab opened.
+          // Reload the latest draft immediately before appending.
+          const raw = window.localStorage.getItem(STORAGE_KEYS.state);
+          const latest = raw === null ? deepClone(state) : mergeState(JSON.parse(raw));
+          const result = appendCorelDrawDraft(latest, handoff);
+          if (result.added) {
+            latest.corelDraftRevision = `${handoff.tab}:${handoff.id}`;
+            saveToStorage(STORAGE_KEYS.state, latest);
+          }
+          corelRevisionSeen = latest.corelDraftRevision || "";
+          Object.assign(state, latest);
+          return result;
+        };
+        const result = window.navigator.locks
+          ? await window.navigator.locks.request("graficalc-corel-draft", commit)
+          : commit();
+        clearFragment();
+        renderAll();
+        selectTab(handoff.tab);
+        add.remove();
+        cancel.textContent = "Fechar";
+        feedback.textContent = result.added
+          ? `Linha adicionada: ${dimensions} · ${measure.format(handoff.quantity)} un. Termine o orçamento em ${tabLabel}.`
+          : "Este envio já está no rascunho. Nenhuma linha foi duplicada.";
+        const importedRow = document.querySelector(`[data-${result.rowAttr}-row-index="${result.index}"]`);
+        importedRow?.scrollIntoView({ block: "nearest" });
+      } catch {
+        feedback.textContent = "Não foi possível concluir a importação. Confira o rascunho antes de tentar novamente.";
+        add.disabled = false;
+      } finally {
+        cancel.disabled = false;
+      }
+    });
+  }
+
   const refreshCredentialRowsFromBrowserRestore = () => {
     if (isUserEditing()) sharedRenderPending = true;
     else renderRowsAndSummary();
   };
 
   renderAll();
+  setupCorelDrawHandoff();
+  window.addEventListener("hashchange", setupCorelDrawHandoff);
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEYS.state) return;
+    const revision = corelDraftRevision(event.newValue);
+    if (revision && revision !== corelRevisionSeen) showNewDraftInAnotherTab();
+  });
   window.setTimeout(refreshCredentialRowsFromBrowserRestore, 250);
   void refreshTeamMembers().catch(() => setStatusMessage(teamFeedback, "Não foi possível carregar a equipe agora.", "warning"));
   bootstrapSharedState()
