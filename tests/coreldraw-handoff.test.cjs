@@ -45,7 +45,9 @@ test("five destinations preserve the actual units and drafts", () => {
     const row = s[list][r.index];
     assert.equal(r.added, true);
     for (const [key, value] of Object.entries(fields)) assert.equal(row[key], value);
-    assert.deepEqual(plain(s[list].slice(0, -1)), before[list]);
+    assert.equal(r.index, 1);
+    assert.equal(s[list].length, 2);
+    assert.deepEqual(plain(s[list][0]), before[list][0]);
     for (const key of Object.keys(before)) if (key !== list) assert.deepEqual(plain(s[key]), before[key]);
     const afterReload = app.mergeState(plain(s));
     assert.equal(app.appendCorelDrawDraft(afterReload, data).added, false);

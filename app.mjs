@@ -1600,6 +1600,19 @@ function parseCorelDrawHandoff(hash) {
   return { tab, id: id.toLowerCase(), widthMm: measure("w"), heightMm: measure("h"), quantity: Number(rawQuantity) };
 }
 
+// Only untouched placeholders are safe to reuse. Preserve partial entries, custom
+// selections, extras and previous Corel IDs (including cleared imported rows).
+function corelIsUnusedRow(row, fallback) {
+  if (!row || typeof row !== "object" || String(row.id).startsWith("corel-")) return false;
+  const keys = new Set([...Object.keys(row), ...Object.keys(fallback)]);
+  keys.delete("id");
+  return [...keys].every((key) => {
+    if (fallback[key] === "" && ["widthCm", "heightCm", "quantity"].includes(key)
+        && /^0+(?:[.,]0+)?$/.test(String(row[key]).trim())) return true;
+    return JSON.stringify(row[key]) === JSON.stringify(fallback[key]);
+  });
+}
+
 function appendCorelDrawDraft(state, data) {
   const { list, factory, rowAttr } = CORELDRAW_TABS[data.tab];
   const rows = state[list];
@@ -1616,8 +1629,10 @@ function appendCorelDrawDraft(state, data) {
     "credenciais": { widthCm: String(widthCm), heightCm: String(heightCm), quantity: String(data.quantity) },
     "resinados": { widthMm: data.widthMm, heightMm: data.heightMm },
   }[data.tab];
-  rows.push({ ...factory(rows.length), id, quantity: data.quantity, ...geometry });
-  return { index: rows.length - 1, rowAttr, added: true };
+  const vacant = rows.findIndex((row, index) => corelIsUnusedRow(row, factory(index)));
+  const index = vacant < 0 ? rows.length : vacant;
+  rows[index] = { ...factory(index), id, quantity: data.quantity, ...geometry };
+  return { index, rowAttr, added: true };
 }
 
 const COREL_BOOK_KEY = "copyboy-corel-drafts-v2";
